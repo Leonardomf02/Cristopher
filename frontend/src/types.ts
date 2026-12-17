@@ -617,9 +617,13 @@ export interface UserList {
   name: string;
   icon: string;
   color: string;
+  /** tarefas: datas, prioridade, cronómetro e sugestões do dia. simples: só se riscam. */
+  kind: ListKind;
   item_count: number;
   checked_count: number;
 }
+
+export type ListKind = 'tarefas' | 'simples';
 
 export interface ListItem {
   id: number;

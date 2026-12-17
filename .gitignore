@@ -78,6 +78,8 @@ frontend/certs/
 
 # ponte nativa para o Reminders da Apple (gera-se com swiftc tools/reminders.swift)
 backend/tools/reminders
+# ponte nativa para o Calendário da Apple (gera-se com swiftc tools/calendario.swift)
+backend/tools/calendario
 
 # cópias do .env (têm as chaves)
 .env.bak*

@@ -1,7 +1,7 @@
 import { Routes, Route, NavLink, useLocation } from 'react-router-dom';
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
 import { pendentes, enviarPendentes } from './outbox';
-import { CloudOff, CalendarDays, LayoutDashboard, Calendar, Wallet, Swords, Plane, ListTodo, Moon, Play, Pause, Square, StickyNote, TrendingUp, BarChart3, Code2, Smartphone, Menu, X, Tag, BookOpen, Music, Sun, Bell, Sparkles, Watch, Utensils } from 'lucide-react';
+import { CloudOff, CalendarDays, LayoutDashboard, Calendar, Wallet, Swords, Plane, ListTodo, Moon, Play, Pause, Square, StickyNote, TrendingUp, BarChart3, Code2, Smartphone, Menu, X, Tag, BookOpen, Music, Sun, Bell, Sparkles, Watch, Utensils, BellOff } from 'lucide-react';
 import Dashboard from './pages/Dashboard';
 
 // Cada página só é descarregada quando é aberta. Antes vinha tudo num ficheiro
@@ -167,7 +167,7 @@ export default function App() {
     let alive = true;
     fetch('/api/auth/status')
       .then((r) => r.json())
-      .then((d) => { if (alive) setAuthed(!d.auth_required || !!getToken()); })
+      .then((d) => { if (alive) setAuthed(!d.auth_required || d.authenticated === true || (d.authenticated === undefined && !!getToken())); })
       .catch(() => { if (alive) setAuthed(true); }); // backend offline → não bloquear dev
     const onUnauth = () => setAuthed(false);
     window.addEventListener('cristopher:unauthorized', onUnauth);
@@ -202,6 +202,32 @@ function ThemeToggle() {
       {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
       {theme === 'dark' ? 'Claro' : 'Escuro'}
     </button>
+  );
+}
+
+// O alarme do fim do pomodoro não tinha botão nenhum para o calar: o estado
+// existia no Flow mas nenhum ecrã o mostrava. Fica por cima de tudo, em qualquer
+// página, e cala-se com o botão, com Esc ou a carregar na notificação.
+function AlarmeFlow() {
+  const { alarmActive, alarmMessage, dismissAlarm } = useFlow();
+  useEffect(() => {
+    if (!alarmActive) return;
+    const tecla = (e: KeyboardEvent) => { if (e.key === 'Escape') dismissAlarm(); };
+    window.addEventListener('keydown', tecla);
+    return () => window.removeEventListener('keydown', tecla);
+  }, [alarmActive, dismissAlarm]);
+  if (!alarmActive) return null;
+  return (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] w-max max-w-[90vw]
+                    flex items-center gap-3 pl-4 pr-2 py-2 rounded-2xl
+                    bg-[#1a1a1a] border border-amber-500/60 shadow-2xl shadow-black/60 ring-4 ring-amber-500/20">
+      <span className="text-sm font-medium truncate">⏰ {alarmMessage || 'Sessão terminada!'}</span>
+      <button onClick={dismissAlarm} autoFocus
+        className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400
+                   text-black text-sm font-semibold">
+        <BellOff size={14} /> Parar alarme
+      </button>
+    </div>
   );
 }
 
@@ -372,6 +398,7 @@ function AppShell() {
   return (
     <div className="flex h-[100dvh] bg-[#0f0f0f] overflow-hidden">
       <GlobalSearch />
+      <AlarmeFlow />
       <NotificationsDrawer open={avisosOpen} onClose={() => setAvisosOpen(false)} onChanged={recarregarAvisos} />
       {/* Backdrop em mobile quando o drawer está aberto */}
       {sidebarOpen && (

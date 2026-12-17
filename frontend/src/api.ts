@@ -607,14 +607,16 @@ export const tripsApi = {
 
 export const listsApi = {
   list: () => request<any[]>('/lists/'),
-  create: (data: { name: string; icon?: string; color?: string }) =>
+  create: (data: { name: string; icon?: string; color?: string; kind?: 'tarefas' | 'simples' }) =>
     request<any>('/lists/', { method: 'POST', body: JSON.stringify(data) }),
-  update: (id: number, data: { name?: string; icon?: string; color?: string }) =>
+  update: (id: number, data: { name?: string; icon?: string; color?: string; kind?: 'tarefas' | 'simples' }) =>
     request<any>(`/lists/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   delete: (id: number) => request<any>(`/lists/${id}`, { method: 'DELETE' }),
   reorder: (ids: number[]) =>
     request<{ ok: true; count: number }>('/lists/reorder', { method: 'POST', body: JSON.stringify({ ids }) }),
   getItems: (listId: number) => request<any[]>(`/lists/${listId}/items`),
+  reorderItems: (listId: number, ids: number[]) =>
+    request<{ ok: true; count: number }>(`/lists/${listId}/items/reorder`, { method: 'POST', body: JSON.stringify({ ids }) }),
   addItem: (listId: number, data: { text: string; notes?: string; due_date?: string | null; due_time?: string | null; priority?: number }) =>
     request<any>(`/lists/${listId}/items`, { method: 'POST', body: JSON.stringify(data) }),
   updateItem: (itemId: number, data: { list_id?: number; text?: string; checked?: boolean; position?: number; notes?: string; due_date?: string | null; due_time?: string | null; priority?: number }) =>
@@ -2946,8 +2948,8 @@ export const mealsApi = {
   updateSupplement: (id: number, data: { name: string; dose: string; time_hint: string | null; notify: boolean; active: boolean }) =>
     request<any>(`/meals/supplements/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteSupplement: (id: number) => request<any>(`/meals/supplements/${id}`, { method: 'DELETE' }),
-  takeSupplement: (id: number, taken: boolean, date?: string) =>
-    request<any>(`/meals/supplements/${id}/take`, { method: 'POST', body: JSON.stringify({ taken, date }) }),
+  takeSupplement: (id: number, taken: boolean, date?: string, hora?: string) =>
+    request<any>(`/meals/supplements/${id}/take`, { method: 'POST', body: JSON.stringify({ taken, date, hora }) }),
   // score próprio: anda ao lado do das refeições, não dentro dele
   supplementsScore: (days = 30) => request<SupplementScore>(`/meals/supplements/score?days=${days}`),
 };

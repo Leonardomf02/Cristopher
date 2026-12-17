@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from database import get_db
+from database import SessionLocal, get_db
 from models import ScreenTimeDailyApp, AppUsageSession, Expense, ListItem, UserList, MoodEntry
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
@@ -290,6 +290,42 @@ def ingest_champ_select(
     return {"ok": True}
 
 
+# ── Notas IA (o script do fim de cada tarefa, a partir do Mac) ───
+# Com a app na NAS, o backend do Mac deixou de existir e o resto da app exige
+# sessão: as notas iam todas parar a `ai-notes-pending.md` em cada projecto. O
+# token do agente é o que o Mac já tem.
+
+class NotaIAIn(BaseModel):
+    project_path: str
+    bullets: list[str]
+    note_date: date_cls | None = None
+
+
+@router.post("/ai-notes")
+def ingest_nota_ia(payload: NotaIAIn, db: Session = Depends(get_db),
+                   x_ingest_token: str | None = Header(default=None)):
+    _check_token(x_ingest_token)
+    from models import CodeProjectNote
+    limpos = [b.strip().lstrip("- ").strip() for b in payload.bullets if b and b.strip()]
+    if not limpos or not payload.project_path.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Sem bullets ou sem projecto")
+    corpo = "\n".join(f"- {b}" for b in limpos)
+    dia = payload.note_date or date_cls.today()
+    # A fila de um projecto pode ser enviada duas vezes (falhou a esvaziar,
+    # correu-se o script outra vez): a mesma nota no mesmo dia não se repete.
+    ja = db.query(CodeProjectNote).filter(
+        CodeProjectNote.project_path == payload.project_path.strip(),
+        CodeProjectNote.content == corpo, CodeProjectNote.note_date == dia,
+    ).first()
+    if ja:
+        return {"ok": True, "id": ja.id, "duplicada": True}
+    nota = CodeProjectNote(project_path=payload.project_path.strip(), content=corpo,
+                           source="ai", note_date=dia)
+    db.add(nota)
+    db.commit()
+    return {"ok": True, "id": nota.id, "duplicada": False}
+
+
 # ── Reminders da Apple, pelo agente do Mac ───────────────────────
 # A NAS não fala com a Apple. O agente lê os Reminders no Mac (EventKit), manda-os
 # para aqui, a NAS decide o que muda de cada lado (`apple_reminders.planeia`, a
@@ -370,3 +406,62 @@ async def reminders_espera(since: str = "", timeout: float = 25.0,
         if asyncio.get_event_loop().time() >= fim:
             return {"changed": False, "fp": fp}
         await asyncio.sleep(1.0)
+
+
+# ── Calendário da Apple (o Mac escreve o que a NAS decide) ───────
+
+class CalendarioAplicadoIn(BaseModel):
+    ops: dict
+    result: dict
+
+
+@router.post("/calendar/plan")
+def calendario_plano(db: Session = Depends(get_db), x_ingest_token: str | None = Header(default=None)):
+    _check_token(x_ingest_token)
+    import apple_calendario
+    ops = apple_calendario.planeia(db)
+    if not (ops["upsert"] or ops["delete"]):
+        apple_calendario.regista_passagem_do_agente(True, "nada a fazer")
+    return {"ops": ops}
+
+
+@router.post("/calendar/applied")
+def calendario_aplicado(payload: CalendarioAplicadoIn, db: Session = Depends(get_db),
+                        x_ingest_token: str | None = Header(default=None)):
+    _check_token(x_ingest_token)
+    import apple_calendario
+    conta = apple_calendario.regista_aplicado(db, payload.ops, payload.result)
+    apple_calendario.regista_passagem_do_agente(not conta["erros"], apple_calendario.resumo(conta))
+    return {"ok": True, "conta": conta}
+
+
+@router.post("/calendar/error")
+def calendario_erro(payload: RemindersErroIn, x_ingest_token: str | None = Header(default=None)):
+    _check_token(x_ingest_token)
+    import apple_calendario
+    apple_calendario.regista_passagem_do_agente(False, payload.error[:300])
+    return {"ok": True}
+
+
+@router.get("/calendar/wait")
+async def calendario_espera(timeout: float = 25.0, x_ingest_token: str | None = Header(default=None)):
+    """Responde assim que houver alguma coisa para a Apple, ou ao fim de `timeout`."""
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+    import apple_calendario
+    _check_token(x_ingest_token)
+
+    def _ha():
+        db = SessionLocal()
+        try:
+            return apple_calendario.ha_trabalho(db)
+        finally:
+            db.close()
+
+    fim = asyncio.get_event_loop().time() + max(1.0, min(timeout, 50.0))
+    while True:
+        if await run_in_threadpool(_ha):
+            return {"changed": True}
+        if asyncio.get_event_loop().time() >= fim:
+            return {"changed": False}
+        await asyncio.sleep(2.0)

@@ -45,6 +45,18 @@ class Event(Base):
     # de cada ocorrência vive aqui: JSON list de datas concluídas.
     recurrence_completions = Column(Text, default="[]")
     created_at = Column(DateTime, server_default=func.now())
+    # O evento que o espelha no Calendário da Apple, e a impressão do que lá foi
+    # escrito: quando a impressão de agora não bate com esta, há o que enviar.
+    apple_uid = Column(String, nullable=True, index=True)
+    apple_hash = Column(String, nullable=True)
+
+
+class CalendarTombstone(Base):
+    """Evento apagado no Cristopher, à espera de ser apagado no Calendário da Apple."""
+    __tablename__ = "calendar_tombstones"
+
+    id = Column(Integer, primary_key=True, index=True)
+    apple_uid = Column(String, nullable=False, unique=True, index=True)
 
 
 # ── Expenses ─────────────────────────────────────────────────────
@@ -420,6 +432,9 @@ class UserList(Base):
     icon = Column(String, default="📝")
     color = Column(String, default="#3B82F6")
     position = Column(Integer, default=0)           # a ordem em que ele as arrastou
+    # "tarefas": coisas para fazer, com data, prioridade e cronómetro, que entram
+    # nas sugestões do dia. "simples": compras, sonhos — só se riscam.
+    kind = Column(String, default="tarefas", nullable=False, server_default="tarefas")
     # Lista do Reminders da Apple que esta espelha. A ligação é por id, não por
     # nome: mudar o nome de um dos lados não desliga a sincronização.
     apple_id = Column(String, nullable=True, index=True)
@@ -1543,6 +1558,8 @@ class GarminActivity(Base):
     # Já passou pelo hábito do gym. Sem isto, desmarcar o gym à mão não pegava:
     # a sincronização seguinte voltava a marcá-lo.
     habit_checked = Column(Boolean, default=False)
+    # O bloco do calendário que o treino de ginásio fez (`garmin_sync.bloco_gym`).
+    event_id = Column(Integer, nullable=True)
     type = Column(String, default="")                 # running, strength_training, walking…
     name = Column(String, default="")
     duration_s = Column(Float, nullable=True)

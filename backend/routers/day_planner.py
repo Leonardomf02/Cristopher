@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+import apple_calendario
 from database import get_db
 from models import DayActivity, DayPlanRecord, Event
 from schemas import (
@@ -791,6 +792,7 @@ def _drop_event(db: Session, b: dict) -> None:
     if ev_id:
         ev = db.query(Event).filter(Event.id == ev_id).first()
         if ev:
+            apple_calendario.marca_apagado(db, ev.apple_uid)
             db.delete(ev)
 
 

@@ -83,6 +83,12 @@ páginas de 32K), com a mesma receita do Cinespot. Guia: [`DEPLOY-NAS.md`](DEPLO
   e por isso não estão na imagem.
 - Com password (`CRISTOPHER_PASSWORD`) a app exige `JWT_SECRET` ou não arranca, o
   `/docs` fecha e o `/uploads` passa a pedir sessão.
+- **A password pede-se uma vez por computador.** A sessão dura 400 dias (o tecto
+  dos browsers para um cookie) e renova-se sozinha uma vez por dia de uso
+  (`X-Cristopher-Token` + cookie `cristopher_sessao`, HttpOnly, SameSite=Strict).
+  Vai num cookie posto pelo servidor e não só no `localStorage`: o Safari apaga
+  o `localStorage` de um site ao fim de 7 dias sem o abrir. Antes eram 30 dias e
+  sem renovar. Mudar o `JWT_SECRET` faz toda a gente entrar outra vez.
 - **Depois da mudança, a base verdadeira é a da NAS.** A `backend/cristopher.db`
   do Mac fica uma cópia velha; o `deploy-nas.sh --dados` recusa-se a pisar a da NAS.
 - `nas-compose.yml` e `.env.nas` estão fora do git (repositório público).
@@ -111,6 +117,15 @@ apagam-se como qualquer outro. Cada um é um check por dia (carregar outra vez
 desmarca), com dose e, se quiser, uma hora que dispara aviso. **Não entram no
 score das refeições**: o que ali se mede é comer a horas, e um dia sem proteína
 não é um almoço falhado.
+
+No **Dashboard (vista Hoje)** há um cartão **Refeições** por baixo dos hábitos
+(`components/RefeicoesHoje.tsx`): um toque marca a refeição como comida agora
+(outro desmarca) e os suplementos são pastilhas que se carimbam. O que se comeu
+continua a escrever-se na página da Alimentação. **A hora edita-se ali**: carregar
+na hora de uma feita muda-a; carregar no horário de uma por fazer marca-a à hora
+escolhida (o almoço das 13h que só se marcou às 17h). Nos suplementos é o mesmo,
+pelo `hora` do `POST /meals/supplements/{id}/take`. Os hábitos deixaram de esticar
+(`lg:grow`): com três hábitos o cartão ficava meio vazio e empurrava este para baixo.
 
 Avisos (trabalho `avisos_refeicoes`, de 5 em 5 minutos): um quando a janela abre
 e outro 20 minutos antes de fechar, **só se ainda não estiver marcada**. Cada um
@@ -179,9 +194,16 @@ printf '%s\n' \
   | backend/scripts/log_ai_note.sh
 ```
 
-O script detecta automaticamente o ambiente:
-- **No Mac do utilizador** → POST directo ao backend Cristopher (DB local).
-- **Em Codespace** → anexa as notas a `ai-notes-pending.md` no root e faz commit + push automático. Quando o utilizador voltar ao Mac, corre `backend/scripts/process_pending_ai_notes.sh` que processa cada bloco e esvazia o ficheiro.
+O script detecta automaticamente o ambiente (`backend/scripts/ai_notes.py`):
+- **No Mac do utilizador** → backend local se estiver a correr; senão a **NAS**, por
+  `POST /api/ingest/ai-notes` com o URL e o token do agente (lidos do LaunchAgent
+  `com.cristopher.agent`). O resto da API na NAS pede sessão, e o caminho antigo
+  (`/projects/{path}/notes/from-bullets`) já não existia: durante semanas tudo foi
+  parar à fila sem ninguém dar por isso.
+- **Em Codespace, ou sem ninguém a responder** → anexa a `ai-notes-pending.md` no root
+  do repo (em Codespace faz também commit + push). `backend/scripts/process_pending_ai_notes.sh`
+  varre `~/Documents/Projects`, `~/Documents/Uni` e `~/IdeaProjects`, entrega cada bloco
+  com a data original e tira-o do ficheiro (o que falha fica). Não faz commits.
 
 **Como escrever os bullets** (mesmo tom das Notas IA do site):
 - Cada bullet descreve UMA funcionalidade visível para o utilizador, não um ficheiro.
@@ -1097,6 +1119,17 @@ No Resumo, os seis atalhos ficam numa linha só em ecrã largo e os números da
 semana espalham-se por quatro ou cinco colunas — e **a coluna das viagens só
 existe quando há viagens**: vazia, roubava 320px de largura à Weekly Review.
 
+**A coluna do dia não rola**, e mede-se: de 1280×720 a 1920×1080, também com
+seis hábitos e o dia já avaliado. Foi preciso tirar de lá tudo o que não é
+sempre do mesmo tamanho: o **Tipo de Dia** vive no cabeçalho (uma pastilha com
+menu, ao lado de Hoje/Resumo; o cartão só existe no telemóvel), e o **Diário
+Rápido** e o **detalhe do dia** abrem numa janela por cima (`Janela`, Esc ou
+clique fora fecha). O diário **fecha ao guardar**. O "Como foi o dia?" é uma fila
+só (emoji ao lado do nome) e tem o botão do diário, que antes só existia depois
+de avaliar o dia. Abaixo de 780px de altura as linhas dos hábitos e das
+refeições apertam (`py-1`) e o sono por medir fica numa linha. Acrescentar aqui
+um cartão é voltar a pôr a coluna a rolar — medir primeiro.
+
 Cada vista cabe na janela, e **nenhum cartão tem scroll próprio**: quem rola é a
 coluna, não o que está lá dentro. Dentro do cartão da agenda havia quatro scrolls
 encaixados (atrasados, TODOs de código, sugestões, escolher pendentes), cada um
@@ -1132,6 +1165,17 @@ Na vista Dia, a coluna da direita tem **exactamente a altura da timeline**: os
 Flexíveis e o Começar agora ficam pelo conteúdo (com tecto) e são as **Sugestões**
 que esticam e rolam por dentro — é a única lista que pode crescer sem fim. Antes
 rolava a coluna inteira, e num ecrã sem altura fixa ela passava a timeline.
+
+**O alarme do fim do pomodoro não tinha como se calar**: o estado existia no
+`FlowContext` mas nenhum ecrã o mostrava, e o fim do trabalho e o fim da pausa
+criavam dois alarmes com as refs a guardar só o segundo — o primeiro tocava para
+sempre. Agora um alarme novo cala o anterior, há uma faixa fixa no topo
+("Parar alarme", ou Esc, ou carregar na notificação) e cala-se sozinho ao fim de
+um minuto. Parar durante a pausa grava a sessão como completa.
+
+Na timeline da vista Dia cada bloco mostra a **duração** ao lado da hora
+(`12:21-13:14 · 53min`) e o cabeçalho soma os blocos com o **mesmo título**
+("⏱️ Biblioteca · 3h28 (3×)").
 
 Na vista Dia há uma caixa **Começar agora**: escreve-se o nome, escolhe-se 25min
 / 50min / 1h30 / 2h ou **sem fim**, e o cronómetro arranca sem a coisa ter de
@@ -1193,6 +1237,69 @@ que estão por fazer é a de quando foi apontado, nos feitos é a de **quando fo
 feito** (`list_items.checked_at`, carimbado pela app quando o check muda — quem
 carimba um reminder não vai escrever a hora a seguir). O ano só aparece quando
 não é este; o dia da semana e a hora ficam no title.
+
+## Reminders: a ordem
+
+Os por fazer **arrastam-se** para mudar de ordem (o mesmo gesto que os leva para
+outra lista: largado numa lista da coluna muda de lista, largado entre os outros
+muda de posição; `POST /lists/{id}/items/reorder`). Os feitos também se levam
+para outra lista, mas não se ordenam.
+
+**É o `@dnd-kit` (`core` + `sortable`), não código feito à mão.** Foram três
+versões à mão e ele recusou todas ("não é clean"); passavam nos testes do
+Playwright, que mexe o rato devagar e em poucos passos, e falhavam com um rato a
+sério: cada movimento redesenhava a página inteira (o cartão ficava para trás),
+o auto-scroll andava 12px por evento e um rato real manda centenas por segundo
+(a lista fugia), as animações FLIP recomeçavam do sítio errado, e o React mexia
+as linhas no DOM a meio do gesto (perdia-se a captura do ponteiro). O dnd-kit
+desliza as linhas só por `transform` e desenha o cartão num `DragOverlay`.
+
+Como está montado (`ListsPage.tsx`):
+- **o reminder vai na mão** (`CartaoNaMao` no `DragOverlay`), colado ao cursor
+  pelo ponto onde foi agarrado; o lugar dele é um espaço tracejado do mesmo
+  tamanho (`LinhaOrdenavel`: os filhos ficam `invisible` e a altura mantém-se);
+- **no manual a ordem é livre**: um reminder fica onde ele o largou, mesmo acima
+  de um !!!. Chegou a estar preso ao grupo da sua prioridade, e na lista Work
+  (!!!, !!!, !!, !!, sem, sem) isso queria dizer que nada mexia mais de uma
+  posição — ele achou que o arrasto estava partido. A prioridade à frente é das
+  ordens por data; no manual só desempata posições iguais (as da Apple);
+- **a lista só rola encostada à beira, e devagar** (6% da altura, aceleração 4,
+  ~600px/s): com os 12% e a aceleração por omissão, levar um reminder para o
+  último à vista punha a lista a fugir a ~1000px/s;
+- **por cima de uma lista da coluna a detecção devolve vazio**: nada se
+  reordena, o cartão encolhe para junto do cursor (o modifier `colaAoCursor`) e
+  o auto-scroll pára (`canScroll`);
+- **a posição do cursor lê-se dos eventos** (`ponteiroRef`), não do `delta` do
+  dnd-kit: o `delta` conta o scroll que a lista fez sozinha, e um feito largado
+  numa lista depois de a caixa rolar não ia para lá;
+- sensores próprios (`RatoSensor`, `ToqueSensor`) que **não arrancam em botões,
+  campos nem no editor aberto** (`data-sem-arrastar`); rato a 5px, dedo com
+  toque longo de 300ms.
+
+O teste que conta é **"cai onde se vê"**: a ordem das linhas no ecrã no instante
+de largar tem de ser a ordem final. Passa com gestos lentos, rápidos (4 passos),
+com hesitação para trás e para a frente, e a encostar ao fundo até a lista rolar.
+E tem de ser feito **com eventos ao ritmo de um rato real** (CDP a ~120Hz, sem
+esperar pelo ecrã, vários arrastos seguidos) e **numa lista com prioridades
+misturadas**: o `page.mouse.move` do Playwright numa lista sem elas passava em
+tudo e escondia os dois problemas acima.
+
+Ao lado do título há um botão discreto que alterna **manual | data ↑ | data ↓**
+(data em que foi apontado, `localStorage` `reminders_ordem`). **Nas duas por
+data a prioridade vem primeiro**; no manual manda o que ele arrastou. Arrastar com a vista por data
+passa-a a manual, a partir da ordem que se estava a ver. A ordem não vai para a
+Apple, e por isso reordenar **não mexe no `updated_at`** — senão ganhava um
+conflito a uma edição feita no iPhone. Os que vêm da Apple nascem todos na
+posição 1; o primeiro arrastar dá a cada um a sua.
+
+## Reminders: listas de tarefas e listas simples
+
+Cada lista tem um tipo (`user_lists.kind`, escolhido no criar/editar lista):
+**tarefas** (datas, prioridade, ▶ do cronómetro, entram nas sugestões do dia no
+Dashboard e no Calendário) ou **simples** (compras, sonhos — só se riscam: o
+editar fica só com a nota, sem ▶, e o `/lists/items/pending` deixa-as de fora).
+Uma data que venha do iPhone numa lista simples continua a ver-se. O tipo é só
+do Cristopher, não vai para a Apple.
 
 ## Reminders da Apple: os dois lados são o mesmo lado
 
@@ -1300,6 +1407,62 @@ Duas armadilhas que custaram a apanhar:
 O macOS tem de dar acesso aos Reminders a quem corre isto (o agente, sob o
 LaunchAgent). Sem ele, a página diz o que fazer em vez de falhar calada:
 Definições do Sistema → Privacidade e Segurança → Lembretes.
+
+## Calendário da Apple: a NAS decide, o Mac escreve
+
+No Mac os eventos iam para o Calendário da Apple por AppleScript, no próprio
+pedido que os criava. Na NAS isso está desligado (`CLOUD=1`) e **nada do que lá
+se criava chegava ao iPhone** — o bloco de horas da biblioteca, feito no Flow,
+nunca apareceu. Ficou como nos Reminders (`apple_calendario.py`): o agente pede
+o plano (`POST /api/ingest/calendar/plan`), escreve pelo EventKit
+(`tools/calendario.swift`) e devolve os ids (`/calendar/applied`). Fica
+pendurado em `/calendar/wait` até haver o que escrever, por isso um bloco novo
+chega lá em segundos.
+
+Só num sentido, como era — importar da Apple continua a ser à mão. O que vai:
+os eventos que **não se repetem**, de 31 dias para trás em diante (os
+recorrentes são virtuais, e na exportação antiga iam como um evento só, o da
+primeira data). Sem hora vai como dia inteiro. O calendário de destino sai da
+categoria (`work` → Emprego, o resto → Casa). Cada evento guarda o id da Apple e
+a impressão do que lá foi escrito (`events.apple_uid`, `apple_hash`): quando a
+impressão de agora não bate, vai outra vez. Apagar deixa lápide
+(`calendar_tombstones`), como nos Reminders.
+
+**Um evento sem id procura-se na Apple antes de se criar**, pelo título e pela
+hora, em todos os calendários. Os que vieram da Apple pela importação e os que a
+exportação antiga lá deixou já existem e não se duplicam — encontrados, ficam
+ligados e **não se mexe neles** (é o original; a importação nem trazia notas). É
+também isso que torna inofensiva uma passagem que escreveu e não chegou a dizer à
+NAS: ao contrário dos Reminders, não há ficheiro pendente. Feriados e
+aniversários são calendários só de leitura: ficam marcados e não se tenta outra
+vez.
+
+**O acesso ao Calendário custou a arrancar**, e são duas coisas sem as quais o
+macOS recusa sem perguntar nada:
+- o binário leva um **Info.plist cosido lá dentro** (`tools/calendario.plist`,
+  `-sectcreate __TEXT __info_plist` no `_compila`) com a frase de uso;
+- **relança-se a si próprio a responder por si**
+  (`responsibility_spawnattrs_setdisclaim`). Corrido pelo agente, o macOS
+  atribui o pedido ao Python do venv que o lançou, que não tem Info.plist.
+
+O binário é **separado do dos Reminders de propósito**: o acesso fica preso ao
+binário, e recompilar o dos Reminders para lhe juntar o calendário arriscava o
+acesso que ele já tem. Pela mesma razão, recompilar o `tools/calendario` pode
+obrigar a autorizar outra vez. À espera da resposta desiste aos 90s, antes do
+tecto do agente: morto por ele, o filho relançado ficava para trás. Sem acesso,
+o `/api/health/data` diz "Calendário da Apple: …".
+
+## Notas: a data do dia entra sozinha
+
+Ele escrevia à mão a data à cabeça de cada dia numa nota ("27 outubro", "16
+novembro"). Agora, a primeira vez no dia que começa a escrever numa **linha
+vazia** de uma nota, a app põe por cima `16 novembro ¹⁴ʰ³²` — a hora em algarismos
+elevados, para ficar pequena em texto simples (`components/dataNaNota.ts`). Vale no
+`NoteBody`, por isso nas Notas e na nota ligada da aba VS Code, nos dois modos
+(Scroll e Caderno). Não entra se a nota já tiver o dia escrito em qualquer das
+formas dele ("16 nov 26", "16 de novembro"), nem a corrigir uma linha antiga, e só
+uma vez por dia e por nota (`localStorage` `notaDatada:<id>`): se ele a apagar, não
+volta.
 
 ## O caminho da base só existe num sítio (`database.DB_PATH`)
 
@@ -1504,6 +1667,27 @@ são reconhecidos (mesmo dia + mesmo valor) e ligados em vez de duplicados.
 O consentimento caduca (PSD2, até 90-180 dias conforme o banco); a app mostra
 quantos dias faltam e marca a ligação como `expirado` quando o banco recusa.
 
+**Renovar** (Revolut caducado em Dezembro de 2026) falhava por três razões, as três
+corrigidas:
+- **ao voltar do banco a página abria no Resumo**, e quem lê o `?code=` é o cartão
+  do Banco, que só existe no Orçamento — o código nunca era usado e a ligação
+  ficava "pendente". Com `code`/`error` no endereço, os Gastos abrem no Orçamento;
+- **o endereço de regresso tem de ser o registado, letra a letra**: o browser manda
+  o anfitrião em minúsculas e o painel pode tê-lo em maiúsculas. `_regresso`
+  escolhe da lista de Redirect URLs da aplicação;
+- **a sessão nova traz as contas com ids novos**: eram criadas outra vez (saldo a
+  dobrar) e a ligação velha ficava a falhar para sempre. `concluir` reconhece as
+  contas da ligação anterior do mesmo banco (IBAN + moeda, ou o nome sem IBAN),
+  passa-as para a nova e apaga a velha. A sessão da app não faz autoflush: o
+  `flush` antes do DELETE em massa é obrigatório.
+
+**`REDIRECT_URI_NOT_ALLOWED` é o painel, não o código.** Em Dezembro de 2026 a
+aplicação só tinha `https://localhost:3043/expenses` nas Redirect URLs, e a
+renovação a partir da NAS pedia o endereço da NAS: o banco recusava antes de
+começar. O endereço da NAS (o `BANK_REDIRECT_URL` do `nas-compose.yml`) tem de
+estar lá, letra a letra. A app diz agora isso mesmo, com o endereço, em vez do
+400 cru.
+
 ## Relógio Garmin (sono medido em vez de adivinhado)
 
 O sono era **adivinhado** pelo buraco de actividade no Mac (`knowledgeC.db` ou as
@@ -1676,6 +1860,25 @@ um gym desmarcado à mão não volta na sincronização seguinte. Os treinos vin
 só da última semana; a primeira sincronização depois disto vai buscá-los todos
 desde o primeiro dia do relógio (`CHAVE_TREINOS_TODOS`), e é isso que marca o
 gym dos dias para trás — o de 9 de Setembro nem estava na base.
+
+O mesmo treino faz também **um bloco no calendário** (`garmin_sync.bloco_gym`),
+igual ao que o Flow deixa num cronómetro sem fim — "Flow: 45min (sem fim)" — mas
+com as horas que o relógio gravou (o Strength de 15 de Outubro: 10:40–11:25). O
+ícone, o nome e a cor vêm do preset do Flow que diga gym/ginásio, senão
+"🏋️ Gym". Uma vez por treino (`garmin_activities.event_id`), por isso um bloco
+apagado à mão não volta; só os dos últimos dois dias, para a primeira passagem
+não despejar no calendário os treinos todos desde o primeiro dia do relógio; e
+um treino que caia dentro de um bloco do gym desse dia (posto à mão, ou a
+bicicleta de aquecimento antes da musculação) junta-se a ele em vez de fazer
+outro.
+
+### O journaling marca-se pelo diário
+
+Guardar o **Diário Rápido** (`POST /api/mood/journal`, com texto) marca o hábito
+cujo nome diga journal/jornal/diário nesse dia, com a hora e a nota "pelo diário"
+(`mood.marca_habito_do_diario`); se já estiver marcado não mexe. O botão Guardar
+diz "guardado às HH:MM" ou o erro (antes não dizia nada e parecia não funcionar),
+e ⌘/Ctrl+Enter guarda.
 
 ### Health Snapshot: só existe em GraphQL
 

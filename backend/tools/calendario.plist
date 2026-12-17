@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.cristopher.calendario</string>
+<key>CFBundleName</key><string>Cristopher Calendário</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>O Cristopher escreve os teus blocos no Calendário.</string>
+<key>NSCalendarsUsageDescription</key><string>O Cristopher escreve os teus blocos no Calendário.</string>
+</dict></plist>

@@ -14,7 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import garmin_sync as gs
-from models import Base, GarminActivity, GarminDay, Habit, HabitCompletion
+from models import Base, Event, FlowPreset, GarminActivity, GarminDay, Habit, HabitCompletion
 
 
 def _sessao():
@@ -100,6 +100,45 @@ def test_a_primeira_sincronizacao_traz_os_treinos_todos_e_as_seguintes_so_a_sema
     gs.sincroniza(db=db)
     assert pedidos[-1] == date.today() - timedelta(days=7)
     assert db.query(HabitCompletion).one().date.isoformat() == antigo
+
+
+def test_o_treino_de_ginasio_faz_um_bloco_no_calendario_com_as_horas_do_relogio():
+    db = _sessao()
+    hoje = date.today()
+    db.add(GarminActivity(activity_id="a", date=hoje, type="strength_training", name="Strength",
+                          start_time=datetime.combine(hoje, datetime.min.time()).replace(hour=10, minute=40, second=10),
+                          duration_s=2698.78))
+    _treino(db, "b", hoje - timedelta(days=1), tipo="walking")          # caminhada não é gym
+    _treino(db, "c", hoje - timedelta(days=10))                         # antigo: não se despeja
+    db.commit()
+
+    assert gs.bloco_gym(db) == 1
+    db.commit()
+    ev = db.query(Event).one()
+    assert (ev.title, ev.start_time, ev.end_time, ev.category, ev.completed) == \
+        ("🏋️ Gym", "10:40", "11:25", "gym", True)
+    assert ev.description.startswith("Flow: 45min (sem fim)")
+    assert gs.bloco_gym(db) == 0                                        # cada treino uma vez
+    db.query(Event).delete()
+    db.commit()
+    assert gs.bloco_gym(db) == 0                                        # apagado à mão não volta
+
+
+def test_o_bloco_usa_o_preset_do_gym_e_nao_duplica_o_que_ja_la_esta():
+    db = _sessao()
+    hoje = date.today()
+    db.add(FlowPreset(name="Ginásio", icon="💪", color="#F97316"))
+    db.add(Event(title="🏋️ Gym", date=hoje, start_time="18:00", end_time="18:50", category="gym"))
+    _treino(db, "a", hoje, hora=18, minutos=50)                         # o que ele já pôs à mão
+    _treino(db, "b", hoje - timedelta(days=1), hora=9, minutos=30)
+    db.commit()
+
+    assert gs.bloco_gym(db) == 1
+    db.commit()
+    novo = db.query(Event).filter(Event.date == hoje - timedelta(days=1)).one()
+    assert (novo.title, novo.color) == ("💪 Ginásio", "#F97316")
+    assert db.query(Event).filter(Event.date == hoje).count() == 1
+    assert db.query(GarminActivity).filter_by(activity_id="a").one().event_id is not None
 
 
 if __name__ == "__main__":

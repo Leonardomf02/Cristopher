@@ -11,6 +11,7 @@ import sys
 import logging
 import re
 
+import apple_calendario
 from database import get_db
 from models import Event
 from schemas import EventCreate, EventUpdate, EventOut
@@ -626,6 +627,10 @@ def update_event(event_id: int, data: EventUpdate, db: Session = Depends(get_db)
     old_category = event.category
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(event, key, value)
+    if event.apple_uid and (event.recurrence or "none") != "none":
+        # Os recorrentes não vão para a Apple: o que lá ficou de quando não era sai.
+        apple_calendario.marca_apagado(db, event.apple_uid)
+        event.apple_uid = event.apple_hash = None
     db.commit()
     db.refresh(event)
     # Sync: delete old, create new in Apple Calendar
@@ -697,6 +702,7 @@ def delete_event(event_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Event not found")
     # Remove from Apple Calendar
     _delete_event_from_apple(event.title, event.date, event.start_time, event.category)
+    apple_calendario.marca_apagado(db, event.apple_uid)
     db.delete(event)
     db.commit()
     return {"ok": True}

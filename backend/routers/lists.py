@@ -142,11 +142,12 @@ def get_reminders(
 def get_pending_items(db: Session = Depends(get_db)):
     """Return every unchecked item in every list, enriched with list info.
 
-    Used by the dashboard "pick a todo for today" picker."""
+    Used by the dashboard "pick a todo for today" picker. As listas simples
+    (compras, sonhos) ficam de fora: "leite" não é uma tarefa para o dia."""
     rows = (
         db.query(ListItem, UserList)
         .join(UserList, ListItem.list_id == UserList.id)
-        .filter(ListItem.checked == False)
+        .filter(ListItem.checked == False, UserList.kind != "simples")
         .order_by(ListItem.priority.desc(), ListItem.due_date.is_(None), ListItem.due_date, ListItem.position)
         .all()
     )
@@ -177,6 +178,26 @@ def get_items(list_id: int, db: Session = Depends(get_db)):
         .order_by(ListItem.checked, ListItem.position, ListItem.id)
         .all()
     )
+
+
+@router.post("/{list_id}/items/reorder")
+def reorder_items(list_id: int, data: UserListReorder, db: Session = Depends(get_db)):
+    """A ordem que ele arrastou dentro da lista. A ordem não vai para a Apple,
+    por isso o `updated_at` fica como estava: reordenar não é editar o reminder,
+    e não pode ganhar um conflito a uma edição feita no iPhone."""
+    posicoes = {id_: i + 1 for i, id_ in enumerate(data.ids)}
+    itens = db.query(ListItem).filter(ListItem.list_id == list_id).all()
+    resto = len(posicoes) + 1
+    for item in sorted(itens, key=lambda i: (i.position or 0, i.id)):
+        nova = posicoes.get(item.id)
+        if nova is None:
+            nova, resto = resto, resto + 1
+        if item.position != nova:
+            db.query(ListItem).filter(ListItem.id == item.id).update(
+                {ListItem.position: nova, ListItem.updated_at: item.updated_at},
+                synchronize_session=False)
+    db.commit()
+    return {"ok": True, "count": len(posicoes)}
 
 
 @router.post("/{list_id}/items", response_model=ListItemOut)

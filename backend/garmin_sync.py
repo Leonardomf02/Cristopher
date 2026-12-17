@@ -19,8 +19,8 @@ from typing import Any, Iterable, Optional
 import cache
 import garmin_api
 from database import SessionLocal
-from models import (GarminActivity, GarminDay, GarminSeries, GarminSnapshot, Habit,
-                    HabitCompletion, SleepEntry)
+from models import (Event, FlowPreset, GarminActivity, GarminDay, GarminSeries, GarminSnapshot,
+                    Habit, HabitCompletion, SleepEntry)
 
 logger = logging.getLogger(__name__)
 
@@ -473,6 +473,58 @@ def marca_gym(db) -> int:
     return marcados
 
 
+# ── o bloco do gym no calendário ─────────────────────────────────
+# O mesmo bloco que o Flow deixa quando se pára um cronómetro sem fim, mas com as
+# horas que o relógio gravou: o treino aparece no dia como o resto do que ele fez.
+# Só os dos últimos dias — os treinos do primeiro dia do relógio para cá não são
+# para despejar no calendário de uma vez.
+DIAS_DO_BLOCO_GYM = 2
+
+
+def _hhmm(dt: datetime) -> str:
+    return dt.strftime("%H:%M")
+
+
+def bloco_gym(db, hoje: Optional[_date] = None) -> int:
+    """Cria o bloco de cada treino de ginásio recente que ainda não tem. Devolve quantos."""
+    hoje = hoje or _date.today()
+    treinos = (db.query(GarminActivity)
+               .filter(GarminActivity.event_id.is_(None),
+                       GarminActivity.date >= hoje - timedelta(days=DIAS_DO_BLOCO_GYM),
+                       GarminActivity.start_time.isnot(None))
+               .order_by(GarminActivity.start_time).all())
+    treinos = [t for t in treinos
+               if (t.type or "").lower() in TIPOS_DE_GINASIO and (t.duration_s or 0) >= MINIMO_GYM_S]
+    if not treinos:
+        return 0
+    preset = next((p for p in db.query(FlowPreset).all()
+                   if any(k in (p.name or "").lower() for k in _NOMES_DE_GYM)), None)
+    icone, nome, cor = (preset.icon, preset.name, preset.color) if preset else ("🏋️", "Gym", "#10B981")
+    criados = 0
+    for t in treinos:
+        fim = t.start_time + timedelta(seconds=t.duration_s)
+        inicio_s, fim_s = _hhmm(t.start_time), _hhmm(fim)
+        # A bicicleta de aquecimento e a musculação a seguir são um gym só: um
+        # treino que caia dentro de um bloco do gym desse dia junta-se a ele.
+        existente = next((e for e in db.query(Event).filter(Event.date == t.date).all()
+                          if any(k in (e.title or "").lower() for k in _NOMES_DE_GYM)
+                          and e.start_time and e.end_time
+                          and e.start_time <= fim_s and inicio_s <= e.end_time), None)
+        if existente:
+            t.event_id = existente.id
+            continue
+        minutos = round(t.duration_s / 60)
+        ev = Event(title=f"{icone} {nome}",
+                   description=f"Flow: {minutos}min (sem fim)\npelo relógio: {t.name or t.type}",
+                   date=t.date, start_time=inicio_s, end_time=fim_s,
+                   event_type="fixed", category="gym", color=cor, completed=True)
+        db.add(ev)
+        db.flush()
+        t.event_id = ev.id
+        criados += 1
+    return criados
+
+
 # O GraphQL devolve cada medida numa lista de resumos, não em campos próprios.
 _MEDIDAS = {
     "HEART_RATE": (("hr_avg", "avgValue"), ("hr_min", "minValue"), ("hr_max", "maxValue")),
@@ -672,6 +724,7 @@ def sincroniza(dias: int = 7, db=None) -> dict[str, Any]:
         medicoes = grava_snapshots(db, garmin_api.snapshots(desde))
         db.flush()
         gym = marca_gym(db)
+        blocos = bloco_gym(db)
         db.commit()
         if todos:
             cache.cache_set(CHAVE_TREINOS_TODOS, True, 10 * 365 * 24 * 3600)
@@ -693,6 +746,8 @@ def sincroniza(dias: int = 7, db=None) -> dict[str, Any]:
             partes.append(f"{medicoes} health snapshots")
         if gym:
             partes.append(f"gym marcado em {gym} dias")
+        if blocos:
+            partes.append(f"{blocos} blocos do gym no calendário")
         if movimentos:
             partes.append(f"{movimentos} movimentos detectados")
         if vazios:
@@ -700,7 +755,7 @@ def sincroniza(dias: int = 7, db=None) -> dict[str, Any]:
         if avisos:
             partes.append(f"{len(avisos)} falhas")
         return {"dias": dias_ok, "noites": noites, "treinos": treinos,
-                "snapshots": medicoes, "movimentos": movimentos, "gym": gym,
+                "snapshots": medicoes, "movimentos": movimentos, "gym": gym, "blocos_gym": blocos,
                 "vazios": vazios, "avisos": avisos,
                 "message": " · ".join(partes)}
     finally:

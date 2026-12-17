@@ -16,7 +16,7 @@ export function isNotificationsEnabled(): boolean {
   return isNotificationsSupported() && Notification.permission === 'granted';
 }
 
-export function sendNotification(title: string, options?: { body?: string; icon?: string; tag?: string }) {
+export function sendNotification(title: string, options?: { body?: string; icon?: string; tag?: string; onClick?: () => void }) {
   if (!isNotificationsEnabled()) return;
   try {
     const n = new Notification(title, {
@@ -25,6 +25,7 @@ export function sendNotification(title: string, options?: { body?: string; icon?
       tag: options?.tag,
       silent: false,
     });
+    if (options?.onClick) n.onclick = () => { window.focus(); options.onClick!(); n.close(); };
     // Auto-close after 8s
     setTimeout(() => n.close(), 8000);
   } catch {
@@ -34,17 +35,19 @@ export function sendNotification(title: string, options?: { body?: string; icon?
 
 // ── Pre-built notification helpers ──────────────────────────────
 
-export function notifyFlowWorkDone(presetName: string) {
+export function notifyFlowWorkDone(presetName: string, onClick?: () => void) {
   sendNotification('⏱️ Tempo de trabalho terminado!', {
     body: `Sessão "${presetName}" concluída. Hora da pausa!`,
     tag: 'flow-work',
+    onClick,
   });
 }
 
-export function notifyFlowBreakDone() {
+export function notifyFlowBreakDone(onClick?: () => void) {
   sendNotification('☕ Pausa terminada!', {
     body: 'Pronto para mais uma sessão?',
     tag: 'flow-break',
+    onClick,
   });
 }
 

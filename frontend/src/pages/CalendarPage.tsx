@@ -999,6 +999,20 @@ export default function CalendarPage() {
     ];
     const laidOut = layoutTimeline(items);
 
+    // Quanto durou cada bloco, e quanto deram juntos os que têm o mesmo nome: três
+    // blocos de "Biblioteca" num dia são uma pergunta só — quanto tempo lá estive.
+    const duracao = (ev: Event) =>
+      ev.start_time && ev.end_time ? Math.max(0, toMin(ev.end_time) - toMin(ev.start_time)) : null;
+    const fmtDur = (min: number) => min < 60 ? `${min}min` : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`;
+    const totaisPorTitulo = new Map<string, { min: number; blocos: number; cor: string }>();
+    for (const ev of fixedEvents) {
+      const d = duracao(ev);
+      if (!d) continue;
+      const t = totaisPorTitulo.get(ev.title) ?? { min: 0, blocos: 0, cor: ev.color };
+      totaisPorTitulo.set(ev.title, { ...t, min: t.min + d, blocos: t.blocos + 1 });
+    }
+    const totais = [...totaisPorTitulo.entries()].sort((a, b) => b[1].min - a[1].min);
+
     // Linha de tarefa flexível: check reversível e, nos reminders, "tirar do dia".
     const FlexRow = ({ ev }: { ev: Event }) => (
       <div
@@ -1043,7 +1057,21 @@ export default function CalendarPage() {
       <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 ${fill ? 'h-full min-h-0' : ''}`}>
         {/* Timeline with time blocks */}
         <div className={`col-span-2 bg-[#161616] border border-[#222] rounded-2xl p-4 ${fill ? 'flex flex-col min-h-0' : ''}`}>
-          <h3 className="text-sm font-medium text-gray-400 mb-4 shrink-0">Timeline — Time Blocking</h3>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mb-4 shrink-0">
+            <h3 className="text-sm font-medium text-gray-400">Timeline — Time Blocking</h3>
+            {totais.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 ml-auto">
+                {totais.map(([titulo, t]) => (
+                  <span key={titulo}
+                    title={`${titulo}: ${t.blocos} bloco${t.blocos !== 1 ? 's' : ''}, ${fmtDur(t.min)} no total`}
+                    className="text-[11px] px-2 py-0.5 rounded-lg tabular-nums"
+                    style={{ backgroundColor: t.cor + '22', color: inkColor(t.cor) }}>
+                    {titulo} · <b>{fmtDur(t.min)}</b>{t.blocos > 1 && <span className="opacity-60"> ({t.blocos}×)</span>}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
           <div ref={timelineRef} className={fill ? 'flex-1 min-h-0 overflow-y-auto' : ''}>
           <div className="relative" style={{ height: `${hours.length * HOUR_HEIGHT}px` }}>
             {/* Hour grid lines */}
@@ -1109,11 +1137,14 @@ export default function CalendarPage() {
                       <span className={`text-xs font-medium truncate ${ev.completed ? 'line-through' : ''}`} style={{ color: inkColor(ev.color) }}>
                         {ev.title}
                       </span>
-                      {it.cols === 1 && (
-                        <span className="text-[10px] text-gray-500 shrink-0 ml-auto">
+                      {it.cols === 1 ? (
+                        <span className="text-[10px] text-gray-500 shrink-0 ml-auto tabular-nums">
                           {isDone ? `✓ ${doneTime(ev)}` : `${ev.start_time}${ev.end_time ? `-${ev.end_time}` : ''}`}
+                          {!isDone && duracao(ev) ? <span className="text-gray-400"> · {fmtDur(duracao(ev)!)}</span> : null}
                         </span>
-                      )}
+                      ) : !isDone && duracao(ev) ? (
+                        <span className="text-[10px] text-gray-400 shrink-0 ml-auto tabular-nums">{fmtDur(duracao(ev)!)}</span>
+                      ) : null}
                     </div>
                   </div>
                 );

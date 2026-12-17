@@ -6,8 +6,9 @@
 #   log_ai_note.sh "bullet 1" "bullet 2" "bullet 3"
 #
 # Comportamento:
-# - No Mac (backend Cristopher acessível): POST directo. Nota fica na DB local.
-# - Em GitHub Codespace ($CODESPACES=true) ou se o backend não responde:
+# - No Mac: POST ao backend local se estiver a correr, senão à NAS (token do
+#   agente do Mac). Ver ai_notes.py.
+# - Em GitHub Codespace ($CODESPACES=true) ou se ninguém responde:
 #   anexa as notas a `ai-notes-pending.md` no root do repo, faz commit + push.
 #   Quando voltares ao Mac, corres `process_pending_ai_notes.sh` para
 #   processar e esvaziar o ficheiro.
@@ -15,7 +16,6 @@
 # Silencioso em caso de falha — nunca bloqueia o flow do assistente.
 set -e
 
-BACKEND="${CRISTOPHER_BACKEND:-http://localhost:8001}"
 REPO_ROOT="$(git -C "$(pwd)" rev-parse --show-toplevel 2>/dev/null || true)"
 HOME_PREFIX="$HOME/"
 
@@ -39,25 +39,13 @@ if [ "${CODESPACES:-}" = "true" ] || [ -n "${CODESPACE_NAME:-}" ]; then
   is_codespace=1
 fi
 
-# Se não estamos em Codespace, primeiro tentamos o backend local.
+# Fora do Codespace: backend local se estiver a correr, senão a NAS pelo token
+# do agente do Mac (ver ai_notes.py). Só se nenhum responder vai para a fila.
 if [ "$is_codespace" -eq 0 ]; then
-  payload=$(printf '%s' "$bullets_input" | python3 -c '
-import json, sys
-lines = [l.strip().lstrip("- ").strip() for l in sys.stdin.read().splitlines() if l.strip()]
-print(json.dumps({"bullets": lines}))
-' 2>/dev/null || true)
-
-  encoded=$(python3 -c "import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=''))" "$project_path" 2>/dev/null || true)
-
-  if [ -n "$payload" ] && [ -n "$encoded" ]; then
-    if curl -sf --max-time 3 \
-         -H "Content-Type: application/json" \
-         -X POST "$BACKEND/api/code-activity/projects/$encoded/notes/from-bullets" \
-         -d "$payload" >/dev/null 2>&1; then
-      exit 0
-    fi
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if printf '%s\n' "$bullets_input" | python3 "$SCRIPT_DIR/ai_notes.py" send "$project_path" 2>/dev/null; then
+    exit 0
   fi
-  # Backend não respondeu — passa ao modo fila (silencioso).
 fi
 
 # ── Modo 2: fila em ai-notes-pending.md no repo ───────────────────

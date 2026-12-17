@@ -76,7 +76,7 @@ enviar() { # $1 = ficheiro local, $2 = pasta na NAS
   kb=$(( $(wc -c <"$f") / 1024 ))
   echo "-> $(basename "$f") (${kb} KB) para $2"
   $CURL -X POST "$API?func=upload&type=standard&sid=$SID&dest_path=$(urlenc "$2")&overwrite=1&progress=x" \
-    -F "file=@$f;filename=$(basename "$f")" | grep -q '"status": 1' \
+    -F "file=@$f;filename=$(basename "$f")" | tee -a "${DEPLOY_LOG:-/dev/null}" | grep -q '"status": 1' \
     || { echo "   FALHOU: $f"; exit 1; }
 }
 

@@ -9,6 +9,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCategorias, infoCategoria } from '../expenseCategories';
 import { askApi, codeActivityApi, dealsApi, eventsApi, expensesApi, lolApi, tripsApi, sleepApi, habitsApi, dashboardApi, moodApi, dayTypesApi, investmentsApi, listsApi, dayPlannerApi, DayPlan, PlanBlock, PinnedQuestion } from '../api';
 import NoiteFora from '../components/NoiteFora';
+import RefeicoesHoje from '../components/RefeicoesHoje';
 import { Event, Expense, LolStats, Trip, EVENT_CATEGORIES, SleepStats, EventCreate, DAY_TYPE_PRESETS, DEFAULT_DAY_TYPE, STREAK_PROTECTED_DAY_TYPES } from '../types';
 
 const DAY_QUALITIES = [
@@ -45,6 +46,22 @@ function ratingColor(r: number) {
 // Perguntas fixadas no Perguntar. Guarda-se o SQL que a IA escreveu, por isso o
 // número volta a ser calculado de graça sempre que se abre a app — sem isto, a
 // pergunta era feita uma vez e esquecida.
+/** Por cima de tudo, a fechar com Esc ou com um clique no fundo. É o que deixa a
+ *  coluna do dia caber na janela: o diário e o detalhe do dia abriam lá dentro. */
+function Janela({ aoFechar, children }: { aoFechar: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') aoFechar(); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [aoFechar]);
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3"
+      onMouseDown={e => { if (e.target === e.currentTarget) aoFechar(); }}>
+      {children}
+    </div>
+  );
+}
+
 function PerguntasFixadas() {
   const navigate = useNavigate();
   const [cartoes, setCartoes] = useState<PinnedQuestion[] | null>(null);
@@ -163,6 +180,8 @@ export default function Dashboard() {
   const [editingMood, setEditingMood] = useState(false);
   const [journalContent, setJournalContent] = useState('');
   const [showJournal, setShowJournal] = useState(false);
+  // sem isto o Guardar não dizia nada e parecia que não tinha feito nada
+  const [journalEstado, setJournalEstado] = useState<{ tipo: 'a guardar' | 'ok' | 'erro'; texto?: string } | null>(null);
   const [dayFacts, setDayFacts] = useState<{ key: string; icon: string; label: string }[]>([]);
   const [dayPrompt, setDayPrompt] = useState('');
   const [perguntasDia, setPerguntasDia] = useState<{ key: string; icon: string; question: string }[]>([]);
@@ -177,6 +196,18 @@ export default function Dashboard() {
   // Day Type
   const [todayDayType, setTodayDayType] = useState<any>(null);
   const [showDayTypePicker, setShowDayTypePicker] = useState(false);
+  const tipoDiaRef = useRef<HTMLDivElement>(null);
+  // O menu do cabeçalho fecha com um clique fora (por mousedown, sem manta por
+  // cima: uma manta comia o primeiro clique noutra coisa qualquer).
+  useEffect(() => {
+    if (!showDayTypePicker) return;
+    const fora = (e: MouseEvent) => {
+      const el = tipoDiaRef.current;
+      if (el && el.offsetParent !== null && !el.contains(e.target as Node)) setShowDayTypePicker(false);
+    };
+    document.addEventListener('mousedown', fora);
+    return () => document.removeEventListener('mousedown', fora);
+  }, [showDayTypePicker]);
 
   // Investments
   const [investmentSummary, setInvestmentSummary] = useState<any>(null);
@@ -518,11 +549,33 @@ export default function Dashboard() {
     setTodayHabits(habitsData);
   }
 
+  function fechaEdicaoDoDia() {
+    setEditingMood(false);
+    if (todayMood) {
+      setDayQuality(todayMood.quality || '');
+      setDayRating(typeof todayMood.mood === 'number' ? todayMood.mood : null);
+      setMoodNote(todayMood.note || '');
+    }
+  }
+
   async function saveJournal() {
-    if (!journalContent.trim()) return;
-    await moodApi.saveJournal({ date: todayStr, content: journalContent });
-    const moodData = await moodApi.today();
-    setTodayJournal(moodData?.journal || null);
+    if (!journalContent.trim() || journalEstado?.tipo === 'a guardar') return;
+    setJournalEstado({ tipo: 'a guardar' });
+    try {
+      const guardado = await moodApi.saveJournal({ date: todayStr, content: journalContent });
+      if (guardado?.offline) {
+        setJournalEstado({ tipo: 'ok', texto: 'sem rede — guarda-se quando a ligação voltar' });
+        return;
+      }
+      setTodayJournal(guardado);
+      setJournalEstado({ tipo: 'ok', texto: `guardado às ${format(new Date(), 'HH:mm')}` });
+      // Guardado, o painel fecha: aberto, empurrava a coluna para fora da janela.
+      setShowJournal(false);
+      // o hábito do journaling marca-se sozinho ao guardar
+      habitsApi.today().then(setTodayHabits).catch(() => {});
+    } catch (e: any) {
+      setJournalEstado({ tipo: 'erro', texto: e?.message || 'não consegui guardar' });
+    }
   }
 
   const completedToday = todayEvents.filter(e => e.completed).length;
@@ -540,6 +593,39 @@ export default function Dashboard() {
 
   const wr = weeklyReview;
 
+  // Os tipos de dia, para escolher: o mesmo no cabeçalho (ecrã largo) e no
+  // cartão (telemóvel).
+  const pickerTipoDia = (
+    <div className="flex gap-2 flex-wrap">
+      {DAY_TYPE_PRESETS.map(p => {
+        const isSelected = todayDayType?.type_name === p.name;
+        const isProtected = STREAK_PROTECTED_DAY_TYPES.includes(p.name);
+        return (
+          <button
+            key={p.name}
+            onClick={() => setDayType(p)}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              isSelected ? 'ring-2 ring-white/50' : 'hover:scale-105'
+            }`}
+            style={{ backgroundColor: p.color + '22', color: p.color }}
+            title={isProtected ? 'Protege streaks de hábitos' : ''}
+          >
+            <span>{p.icon}</span> {p.name}
+            {isProtected && <span className="text-[9px] opacity-60">🛡️</span>}
+          </button>
+        );
+      })}
+      {todayDayType && (
+        <button
+          onClick={() => setDayType(null)}
+          className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 text-red-400 hover:bg-red-500/20"
+        >
+          <X size={12} /> Remover
+        </button>
+      )}
+    </div>
+  );
+
   return (
     // Cada vista cabe na janela: o que rola são as colunas lá dentro, não a
     // página. Com tudo empilhado eram dois ecrãs e meio de scroll.
@@ -550,6 +636,30 @@ export default function Dashboard() {
           <h2 className="text-2xl sm:text-3xl font-bold">{greeting}! 👋</h2>
           <p className="text-gray-500 mt-1 text-sm sm:text-base whitespace-nowrap">{format(today, "EEEE, d 'de' MMMM 'de' yyyy", { locale: pt })}</p>
         </div>
+        <div className="flex items-center gap-2 shrink-0">
+        {vista === 'hoje' && (() => {
+          const preset = DAY_TYPE_PRESETS.find(p => p.name === todayDayType?.type_name);
+          const cor = todayDayType?.color || DEFAULT_DAY_TYPE.color;
+          return (
+            <div ref={tipoDiaRef} className="relative hidden lg:block">
+              <button onClick={() => setShowDayTypePicker(v => !v)}
+                title={todayDayType ? 'Tipo de dia — carrega para mudar' : 'Tipo de dia (por omissão) — carrega para definir'}
+                className={`flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-xl border text-xs transition-all ${
+                  showDayTypePicker ? 'border-blue-500/50 bg-blue-600/10' : 'border-[#222] bg-[#161616] hover:bg-white/5'}`}>
+                <span className={`text-lg leading-none ${todayDayType ? '' : 'opacity-60'}`}>{preset?.icon || DEFAULT_DAY_TYPE.icon || '📅'}</span>
+                <span className="font-medium" style={{ color: inkColor(cor) }}>{todayDayType?.type_name || DEFAULT_DAY_TYPE.name}</span>
+                {!todayDayType && <span className="text-[10px] text-gray-600">por omissão</span>}
+                {STREAK_PROTECTED_DAY_TYPES.includes(todayDayType?.type_name || '') && <span title="Streak protegida">🛡️</span>}
+                <ChevronRight size={12} className={`text-gray-500 transition-transform ${showDayTypePicker ? 'rotate-90' : ''}`} />
+              </button>
+              {showDayTypePicker && (
+                <div className="absolute right-0 top-full mt-2 z-30 w-[360px] max-w-[90vw] p-3 rounded-xl bg-[#1a1a1a] border border-[#333] shadow-2xl shadow-black/50">
+                  {pickerTipoDia}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <div className="flex items-center gap-1 bg-[#161616] rounded-xl border border-[#222] p-1 shrink-0">
           {(['hoje', 'resumo'] as const).map(v => (
             <button key={v} onClick={() => { setVista(v); localStorage.setItem(VISTA_KEY, v); }}
@@ -558,6 +668,7 @@ export default function Dashboard() {
               {v}
             </button>
           ))}
+        </div>
         </div>
       </div>
 
@@ -955,7 +1066,7 @@ export default function Dashboard() {
               const listas = Array.from(new Set(todos.map(p => p.list_name))).sort();
               const sugg = filtroLista ? todos.filter(p => p.list_name === filtroLista) : todos;
               return (
-                <div className="hidden lg:flex lg:flex-1 lg:min-h-[120px] flex-col border-t border-[#1a1a1a]">
+                <div className="hidden lg:flex lg:flex-1 lg:min-h-[88px] flex-col border-t border-[#1a1a1a]">
                   <div className="shrink-0 flex items-center gap-2 px-4 pt-3.5 pb-1">
                     <span className="text-[11px] font-medium uppercase tracking-wider text-gray-600">Sugestões</span>
                     <span className="text-[11px] text-gray-700"> · reminders por fazer</span>
@@ -997,7 +1108,7 @@ export default function Dashboard() {
               const projectos = Array.from(new Set(codeTodos.map(t => t.project))).sort();
               const visiveis = filtroProjecto ? codeTodos.filter(t => t.project === filtroProjecto) : codeTodos;
               return (
-              <div className={`flex flex-col border-t border-[#1a1a1a] ${todosAbertos ? 'lg:flex-1 lg:min-h-[120px]' : 'shrink-0'}`}>
+              <div className={`flex flex-col border-t border-[#1a1a1a] ${todosAbertos ? 'lg:flex-1 lg:min-h-[88px]' : 'shrink-0'}`}>
                 <div className="shrink-0 px-4 pt-3 pb-1 flex items-center gap-2">
                   <button onClick={alternarTodos}
                           title={todosAbertos ? 'Esconder os TODOs de código' : 'Mostrar os TODOs de código'}
@@ -1047,8 +1158,9 @@ export default function Dashboard() {
         <div className="w-full lg:w-[380px] shrink-0 flex flex-col gap-2
           lg:overflow-y-auto lg:min-h-0 lg:pr-1">
 
-      {/* Tipo de Dia */}
-      <div className="bg-[#161616] rounded-2xl border border-[#222] p-3 lg:shrink-0">
+      {/* Tipo de Dia — no telemóvel. Em ecrã largo vive no cabeçalho: aqui era
+          um cartão inteiro a empurrar a coluna para fora da janela. */}
+      <div className="bg-[#161616] rounded-2xl border border-[#222] p-3 lg:hidden">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className={`text-3xl ${todayDayType ? '' : 'opacity-60'}`}>
@@ -1080,40 +1192,13 @@ export default function Dashboard() {
         </div>
         {showDayTypePicker && (
           <div className="mt-3 pt-3 border-t border-[#222]">
-            <div className="flex gap-2 flex-wrap">
-              {DAY_TYPE_PRESETS.map(p => {
-                const isSelected = todayDayType?.type_name === p.name;
-                const isProtected = STREAK_PROTECTED_DAY_TYPES.includes(p.name);
-                return (
-                  <button
-                    key={p.name}
-                    onClick={() => setDayType(p)}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                      isSelected ? 'ring-2 ring-white/50' : 'hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: p.color + '22', color: p.color }}
-                    title={isProtected ? 'Protege streaks de hábitos' : ''}
-                  >
-                    <span>{p.icon}</span> {p.name}
-                    {isProtected && <span className="text-[9px] opacity-60">🛡️</span>}
-                  </button>
-                );
-              })}
-              {todayDayType && (
-                <button
-                  onClick={() => setDayType(null)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                >
-                  <X size={12} /> Remover
-                </button>
-              )}
-            </div>
+            {pickerTipoDia}
           </div>
         )}
       </div>
           {todayHabits.length > 0 && (
-            <div className="bg-[#161616] rounded-2xl border border-[#222] overflow-hidden lg:grow lg:shrink-0">
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#222]">
+            <div className="bg-[#161616] rounded-2xl border border-[#222] overflow-hidden lg:grow lg:shrink-0 lg:flex lg:flex-col">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#222] shrink-0">
                 <h3 className="text-sm font-medium text-gray-300 flex items-center gap-2">
                   <Target size={14} className="text-green-400" /> Hábitos de Hoje
                 </h3>
@@ -1121,7 +1206,7 @@ export default function Dashboard() {
                   {todayHabits.filter(h => h.completed).length}/{todayHabits.length}
                 </span>
               </div>
-              <div className="divide-y divide-[#1a1a1a]">
+              <div className="divide-y divide-[#1a1a1a] lg:flex-1 lg:flex lg:flex-col">
                 {todayHabits.map(h => (
                   <div
                     key={h.id}
@@ -1139,7 +1224,7 @@ export default function Dashboard() {
                       setTodayHabits(fresh);
                       habitsApi.suggestions().then(setHabitHints).catch(() => {});
                     }}
-                    className="flex items-center gap-3 px-3 py-1.5 cursor-pointer hover:bg-white/5 transition"
+                    className="flex items-center gap-3 px-3 py-1.5 [@media(max-height:780px)]:py-1 lg:flex-1 cursor-pointer hover:bg-white/5 transition"
                   >
                     <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
                       h.completed ? 'border-green-400 bg-green-400' : 'border-gray-600'
@@ -1176,30 +1261,42 @@ export default function Dashboard() {
               </div>
             </div>
           )}
+          {/* Hábitos e refeições são as listas da coluna: repartem a altura que
+              sobra, com as linhas a espaçar-se, para a coluna acabar à mesma
+              altura que a agenda. */}
+          <RefeicoesHoje />
       {/* Registo rápido: um toque no emoji e está feito. */}
       {!todayMood && !editingMood && (
         <div className="bg-[#161616] rounded-2xl border border-[#222] px-4 py-3 lg:shrink-0">
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-medium text-gray-300 flex items-center gap-2">
               <Heart size={14} className="text-pink-400" /> Como foi o dia?
             </h3>
-            <button onClick={() => setEditingMood(true)} className="text-[11px] text-gray-500 hover:text-gray-300">
-              detalhe
-            </button>
+            <div className="flex items-center gap-3">
+              <button onClick={() => setShowJournal(true)} title="Diário de hoje"
+                className="text-gray-500 hover:text-gray-300">
+                <BookOpen size={13} />
+              </button>
+              <button onClick={() => setEditingMood(true)} className="text-[11px] text-gray-500 hover:text-gray-300">
+                detalhe
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-4 gap-2">
+          {/* Emoji e nome lado a lado: empilhados, os quatro botões eram o
+              cartão mais alto da coluna. */}
+          <div className="grid grid-cols-4 gap-1.5">
             {DAY_QUALITIES.map(q => (
               <button
                 key={q.value}
                 onClick={() => guardarHumorRapido(q.value)}
                 disabled={savingQuickMood !== null}
                 title={`${q.label} — guarda já`}
-                className="flex flex-col items-center gap-1 py-3 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-50 transition-all"
+                className="flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-50 transition-all"
               >
                 {savingQuickMood === q.value
-                  ? <Loader2 size={22} className="animate-spin text-gray-400" />
-                  : <span className="text-2xl">{q.emoji}</span>}
-                <span className="text-[11px] text-gray-400">{q.label}</span>
+                  ? <Loader2 size={18} className="animate-spin text-gray-400" />
+                  : <span className="text-lg leading-none">{q.emoji}</span>}
+                <span className="text-[11px] text-gray-400 whitespace-nowrap">{q.label}</span>
               </button>
             ))}
           </div>
@@ -1207,9 +1304,11 @@ export default function Dashboard() {
       )}
 
 
-      {/* Day rating — full selector when not set or editing */}
+      {/* O detalhe do dia abre por cima: dentro da coluna empurrava tudo para
+          fora da janela. */}
       {editingMood && (
-        <div className="bg-[#161616] rounded-2xl border border-[#222] p-5 lg:shrink-0">
+        <Janela aoFechar={fechaEdicaoDoDia}>
+        <div className="bg-[#161616] rounded-2xl border border-[#222] p-5 w-[460px] max-w-[90vw]">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-medium text-gray-300 flex items-center gap-2">
               <Heart size={14} className="text-pink-400" /> {editingMood ? 'Editar dia' : 'Como foi o dia?'}
@@ -1220,14 +1319,7 @@ export default function Dashboard() {
               </button>
               {editingMood && (
                 <button
-                  onClick={() => {
-                    setEditingMood(false);
-                    if (todayMood) {
-                      setDayQuality(todayMood.quality || '');
-                      setDayRating(typeof todayMood.mood === 'number' ? todayMood.mood : null);
-                      setMoodNote(todayMood.note || '');
-                    }
-                  }}
+                  onClick={fechaEdicaoDoDia}
                   className="p-1 text-gray-500 hover:text-white"
                 >
                   <X size={14} />
@@ -1296,9 +1388,10 @@ export default function Dashboard() {
             </button>
           </div>
         </div>
+        </Janela>
       )}
       {/* Today's rating display + journal toggle */}
-      {todayMood && !editingMood && (() => {
+      {todayMood && (() => {
         const q = DAY_QUALITIES.find(x => x.value === todayMood.quality);
         return (
           <div className="bg-[#161616] rounded-2xl border border-[#222] p-3 flex items-center justify-between gap-3 lg:shrink-0">
@@ -1337,10 +1430,17 @@ export default function Dashboard() {
       })()}
       {/* Quick Journal */}
       {showJournal && (
-        <div className="bg-[#161616] rounded-2xl border border-[#222] p-5 lg:shrink-0">
-          <h3 className="text-sm font-medium text-gray-300 mb-3 flex items-center gap-2">
-            <BookOpen size={14} className="text-purple-400" /> Diário Rápido
-          </h3>
+        <Janela aoFechar={() => setShowJournal(false)}>
+        <div className="bg-[#161616] rounded-2xl border border-[#222] p-5 w-[560px] max-w-[90vw] max-h-[90dvh] overflow-y-auto">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-medium text-gray-300 flex items-center gap-2">
+              <BookOpen size={14} className="text-purple-400" /> Diário Rápido
+            </h3>
+            <button onClick={() => setShowJournal(false)} title="Fechar (o texto fica)"
+              className="p-1 text-gray-500 hover:text-white">
+              <X size={14} />
+            </button>
+          </div>
           {dayFacts.length > 0 && (
             <div className="mb-3">
               <div className="flex flex-wrap gap-1.5 mb-2">
@@ -1386,22 +1486,29 @@ export default function Dashboard() {
           <textarea
             ref={journalRef}
             value={journalContent}
-            onChange={e => setJournalContent(e.target.value)}
+            onChange={e => { setJournalContent(e.target.value); if (journalEstado?.tipo !== 'a guardar') setJournalEstado(null); }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveJournal(); }
+            }}
             placeholder="O que aconteceu hoje? O que tens em mente?..."
             rows={6}
             className="w-full bg-[#222] border border-[#333] rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-purple-500/50 resize-none"
           />
           <div className="flex justify-between items-center mt-2">
-            <p className="text-[10px] text-gray-600">{journalContent.length} chars</p>
+            <p className={`text-[10px] ${journalEstado?.tipo === 'erro' ? 'text-red-400' : journalEstado?.tipo === 'ok' ? 'text-emerald-400' : 'text-gray-600'}`}>
+              {journalEstado?.texto || `${journalContent.length} chars · ⌘/Ctrl+Enter guarda`}
+            </p>
             <button
               onClick={saveJournal}
-              disabled={!journalContent.trim()}
-              className="px-4 py-1.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-30 text-white text-xs font-medium rounded-lg transition-colors"
+              disabled={!journalContent.trim() || journalEstado?.tipo === 'a guardar'}
+              className="px-4 py-1.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-30 text-white text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5"
             >
-              {todayJournal ? 'Atualizar' : 'Guardar'}
+              {journalEstado?.tipo === 'a guardar' && <Loader2 size={11} className="animate-spin" />}
+              {journalEstado?.tipo === 'ok' ? <><Check size={11} /> Guardado</> : todayJournal ? 'Atualizar' : 'Guardar'}
             </button>
           </div>
         </div>
+        </Janela>
       )}
 
           {/* Sono desta noite — o que o relógio mediu, e mais nada. Escrever
@@ -1448,7 +1555,7 @@ export default function Dashboard() {
                 ) : (
                   <div className="p-4">
                     <p className="text-sm text-gray-500">Esta noite ainda não foi medida.</p>
-                    <p className="text-[11px] text-gray-600 mt-1">
+                    <p className="text-[11px] text-gray-600 mt-1 [@media(max-height:780px)]:hidden">
                       Aparece aqui pouco depois de o relógio passar pelo telemóvel.
                     </p>
                   </div>

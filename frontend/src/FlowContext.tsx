@@ -45,6 +45,7 @@ interface FlowContextValue {
   elapsedWorkSeconds: number;
   sessionVersion: number;
   alarmActive: boolean;
+  alarmMessage: string;
   nota: LinhaDaNota[];
   notaAberta: boolean;
   setNotaAberta: (aberta: boolean) => void;
@@ -109,6 +110,7 @@ export function FlowProvider({ children }: { children: ReactNode }) {
   const [elapsedWorkSeconds, setElapsedWorkSeconds] = useState(guardada?.elapsed ?? 0);
   const [sessionVersion, setSessionVersion] = useState(0);
   const [alarmActive, setAlarmActive] = useState(false);
+  const [alarmMessage, setAlarmMessage] = useState('');
   const [nota, setNota] = useState<LinhaDaNota[]>(guardada?.nota ?? []);
   const [notaAberta, setNotaAberta] = useState(false);
 
@@ -120,6 +122,7 @@ export function FlowProvider({ children }: { children: ReactNode }) {
   const alarmCtxRef = useRef<AudioContext | null>(null);
   const alarmIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const titleIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const alarmTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const originalTitle = useRef(document.title);
 
   // ── Alarm Sound (Web Audio API) ─────────────────────────
@@ -161,6 +164,10 @@ export function FlowProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const stopAlarmSound = useCallback(() => {
+    if (alarmTimeoutRef.current) {
+      clearTimeout(alarmTimeoutRef.current);
+      alarmTimeoutRef.current = null;
+    }
     if (alarmIntervalRef.current) {
       clearInterval(alarmIntervalRef.current);
       alarmIntervalRef.current = null;
@@ -173,22 +180,30 @@ export function FlowProvider({ children }: { children: ReactNode }) {
       clearInterval(titleIntervalRef.current);
       titleIntervalRef.current = null;
     }
-    document.title = originalTitle.current;
+    if (originalTitle.current) document.title = originalTitle.current;
     setAlarmActive(false);
+    setAlarmMessage('');
   }, []);
 
+  // Um alarme novo cala primeiro o anterior. Sem isto, o fim do trabalho e o fim
+  // da pausa criavam dois AudioContext e dois intervalos, mas as refs só
+  // guardavam o segundo: o primeiro ficava a tocar para sempre, sem nada que
+  // o conseguisse parar a não ser fechar a página.
   const triggerAlarm = useCallback((message: string) => {
+    stopAlarmSound();
     setAlarmActive(true);
+    setAlarmMessage(message);
     playAlarmSound();
 
-    // Flash tab title
     let toggle = false;
     originalTitle.current = document.title;
     titleIntervalRef.current = setInterval(() => {
       document.title = toggle ? message : '⏰ ' + message;
       toggle = !toggle;
     }, 1000);
-  }, [playAlarmSound]);
+    // Ninguém ao pé do computador não é razão para tocar a tarde inteira.
+    alarmTimeoutRef.current = setTimeout(() => stopAlarmSound(), 60_000);
+  }, [playAlarmSound, stopAlarmSound]);
 
   const dismissAlarm = useCallback(() => {
     stopAlarmSound();
@@ -247,13 +262,13 @@ export function FlowProvider({ children }: { children: ReactNode }) {
     if (secondsLeft === 0 && phase === 'work' && !isPaused && activePreset
         && activePreset.work_minutes > 0) {
       if (elapsedWorkSeconds > 0) {
-        notifyFlowWorkDone(activePreset.name);
+        notifyFlowWorkDone(activePreset.name, stopAlarmSound);
         triggerAlarm(`${activePreset.name} — Sessão terminada!`);
         setPhase('break');
         setSecondsLeft(activePreset.break_minutes * 60);
       }
     } else if (secondsLeft === 0 && phase === 'break' && !isPaused) {
-      notifyFlowBreakDone();
+      notifyFlowBreakDone(stopAlarmSound);
       triggerAlarm('Pausa terminada!');
       handleSessionComplete(true);
     }
@@ -293,7 +308,9 @@ export function FlowProvider({ children }: { children: ReactNode }) {
 
   async function stopTimer() {
     if (!activePreset || !sessionStartTime) return;
-    await handleSessionComplete(false);
+    stopAlarmSound();
+    // Parar durante a pausa é parar depois de o trabalho estar feito.
+    await handleSessionComplete(phase === 'break');
   }
 
   function skipBreak() {
@@ -307,7 +324,6 @@ export function FlowProvider({ children }: { children: ReactNode }) {
     const inicio = sessionStartTime;
     if (!preset || !inicio) return;
     aFecharRef.current = true;
-    stopAlarmSound();
 
     const now = new Date();
     const actualMinutes = Math.round(elapsedWorkSeconds / 60);
@@ -376,7 +392,7 @@ export function FlowProvider({ children }: { children: ReactNode }) {
   return (
     <FlowContext.Provider value={{
       phase, secondsLeft, isPaused, activePreset, elapsedWorkSeconds, sessionVersion,
-      alarmActive, nota, notaAberta, setNotaAberta, acrescentaNaNota, editaNaNota, apagaDaNota,
+      alarmActive, alarmMessage, nota, notaAberta, setNotaAberta, acrescentaNaNota, editaNaNota, apagaDaNota,
       startTimer, togglePause, stopTimer, skipBreak, dismissAlarm,
     }}>
       {children}

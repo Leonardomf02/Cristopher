@@ -445,6 +445,7 @@ def apagar_suplemento(sup_id: int, db: Session = Depends(get_db)):
 class TomaIn(BaseModel):
     date: Optional[date_cls] = None
     taken: bool = True
+    hora: Optional[str] = None   # "HH:MM": a que horas foi tomado, quando não foi agora
 
 
 @router.post("/supplements/{sup_id}/take")
@@ -458,8 +459,17 @@ def marcar_suplemento(sup_id: int, body: TomaIn, db: Session = Depends(get_db)):
         .filter(SupplementLog.date == dia, SupplementLog.supplement_id == sup_id)
         .first()
     )
+    quando = datetime.now()
+    if body.hora:
+        try:
+            h, m = (int(x) for x in body.hora.split(":"))
+            quando = datetime.combine(dia, datetime.min.time()).replace(hour=h, minute=m)
+        except ValueError:
+            raise HTTPException(422, "Hora inválida (HH:MM)")
     if body.taken and not log:
-        db.add(SupplementLog(date=dia, supplement_id=sup_id, taken_at=datetime.now()))
+        db.add(SupplementLog(date=dia, supplement_id=sup_id, taken_at=quando))
+    elif body.taken and body.hora:
+        log.taken_at = quando
     elif not body.taken and log:
         db.delete(log)
     db.commit()

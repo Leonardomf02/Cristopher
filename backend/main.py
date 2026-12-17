@@ -53,6 +53,14 @@ _cur.execute("PRAGMA table_info(garmin_activities)")
 _ga_cols = {row[1] for row in _cur.fetchall()}
 if _ga_cols and "habit_checked" not in _ga_cols:
     _cur.execute("ALTER TABLE garmin_activities ADD COLUMN habit_checked BOOLEAN DEFAULT 0")
+if _ga_cols and "event_id" not in _ga_cols:
+    _cur.execute("ALTER TABLE garmin_activities ADD COLUMN event_id INTEGER")
+_cur.execute("PRAGMA table_info(events)")
+_ev_cols = {row[1] for row in _cur.fetchall()}
+if _ev_cols and "apple_uid" not in _ev_cols:
+    _cur.execute("ALTER TABLE events ADD COLUMN apple_uid TEXT")
+    _cur.execute("ALTER TABLE events ADD COLUMN apple_hash TEXT")
+    _cur.execute("CREATE INDEX IF NOT EXISTS ix_events_apple_uid ON events (apple_uid)")
 _cur.execute("PRAGMA table_info(night_outs)")
 _no_cols = {row[1] for row in _cur.fetchall()}
 if _no_cols and "drink_level" not in _no_cols:
@@ -461,6 +469,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Cristopher-Token"],
 )
 
 _UPLOADS_DIR = os.getenv("UPLOADS_DIR", "uploads")
@@ -593,6 +602,10 @@ def data_health():
             problemas.append(f"{_sem} jogos de LoL sem o duelo medido")
     except Exception:
         pass
+    import apple_calendario as _ac
+    _cal = _ac.estado_do_agente()
+    if _cal["quando"] and not _cal["ok"]:
+        problemas.append(f"Calendário da Apple: {_cal['detalhe']}")
     if copias["stale"]:
         problemas.append("Cópia de segurança da base")
     if copias.get("offsite", {}).get("stale"):
@@ -962,6 +975,22 @@ def _migrate_user_lists_apple_name():
 
 
 _migrate_user_lists_apple_name()
+
+
+def _migrate_user_lists_kind():
+    import sqlite3
+    try:
+        conn = sqlite3.connect(_DB_PATH)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(user_lists)")}
+        if cols and "kind" not in cols:
+            conn.execute("ALTER TABLE user_lists ADD COLUMN kind VARCHAR NOT NULL DEFAULT 'tarefas'")
+        conn.commit()
+        conn.close()
+    except Exception as ex:
+        print(f"[migrate] user_lists.kind: {ex}")
+
+
+_migrate_user_lists_kind()
 
 
 def _migrate_lol_metric_columns():

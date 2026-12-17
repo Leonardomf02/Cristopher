@@ -151,12 +151,41 @@ def instituicoes(country: str = Query("PT", min_length=2, max_length=2)):
         raise HTTPException(status_code=503, detail=str(ex))
 
 
+def _regresso(pedido: str) -> str:
+    """O endereço para onde o banco devolve, escrito EXACTAMENTE como está nas
+    Redirect URLs da aplicação. O browser escreve o anfitrião em minúsculas
+    (`nasexemplo.myqnapcloud.com`) e o registado pode não estar; e um endereço
+    que lá não esteja faz o Enable Banking recusar a autorização inteira — era
+    por isso que renovar o Revolut a partir da NAS falhava."""
+    try:
+        registados = [r if isinstance(r, str) else (r or {}).get("url", "")
+                      for r in ob.aplicacao().get("redirect_urls") or []]
+    except ob.BancoIndisponivel:
+        registados = []
+    def igual(a: str, b: str) -> bool:
+        return a.rstrip("/").lower() == b.rstrip("/").lower()
+    for candidato in (pedido, REDIRECT_PADRAO):
+        if not candidato.startswith("https://"):
+            continue
+        for r in registados:
+            if r and igual(r, candidato):
+                return r
+    return REDIRECT_PADRAO
+
+
 @router.post("/connect")
 def ligar(body: LigarBanco, db: Session = Depends(get_db)):
-    destino = body.redirect_url if body.redirect_url.startswith("https://") else REDIRECT_PADRAO
+    destino = _regresso(body.redirect_url)
     try:
         r = ob.cria_ligacao(body.institution_id, destino, body.history_days)
     except ob.BancoIndisponivel as ex:
+        # Não é o código: é o painel. O endereço de regresso tem de estar nas
+        # Redirect URLs da aplicação, e lá só estava o do Mac (localhost) — foi
+        # assim que renovar o Revolut na NAS devolvia um 400 cru.
+        if "REDIRECT_URI_NOT_ALLOWED" in str(ex):
+            raise HTTPException(status_code=400, detail=(
+                f"o Enable Banking não conhece o endereço {destino}. Em enablebanking.com/cp → "
+                "Applications → a aplicação → Redirect URLs, junta-o tal e qual, grava e tenta outra vez."))
         raise HTTPException(status_code=503, detail=str(ex))
     lig = BankConnection(
         institution_id=body.institution_id,
@@ -213,9 +242,23 @@ def concluir(connection_id: int, body: Conclusao, db: Session = Depends(get_db))
         db.commit()
         return {"status": "pendente", "accounts": 0, "hint": lig.last_error}
 
+    # Renovar (caducada ou a caducar) é uma ligação nova ao mesmo banco, e a
+    # sessão nova traz as contas com ids novos. Sem as reconhecer, ficavam duas
+    # cópias de cada conta (o saldo do Revolut contava a dobrar) e a ligação
+    # velha continuava ali a dizer "expirado" para sempre, a falhar todos os dias.
+    antigas = [l.id for l in db.query(BankConnection).filter(
+        BankConnection.institution_id == lig.institution_id,
+        BankConnection.id != lig.id).all()]
     novas = 0
     for c in sessao["accounts"]:
-        if db.query(BankAccount).filter(BankAccount.account_id == c["uid"]).first():
+        conta = db.query(BankAccount).filter(BankAccount.account_id == c["uid"]).first()
+        if not conta and antigas:
+            conta = _mesma_conta(db, antigas, c)
+        if conta:
+            conta.account_id = c["uid"]
+            conta.connection_id = lig.id
+            conta.active = True
+            db.flush()          # a sessão não faz autoflush, e o DELETE lá em baixo é em SQL
             continue
         db.add(BankAccount(
             connection_id=lig.id, account_id=c["uid"],
@@ -223,6 +266,10 @@ def concluir(connection_id: int, body: Conclusao, db: Session = Depends(get_db))
             balance=ob.saldo(c["uid"]),
         ))
         novas += 1
+    db.flush()
+    for velha in antigas:
+        db.query(BankAccount).filter(BankAccount.connection_id == velha).delete()
+        db.query(BankConnection).filter(BankConnection.id == velha).delete()
     lig.status = "ligado"
     lig.agreement_id = sessao.get("session_id", "")
     lig.last_error = ""
@@ -246,6 +293,24 @@ def concluir(connection_id: int, body: Conclusao, db: Session = Depends(get_db))
 
     return {"status": "ligado", "accounts": len(sessao["accounts"]),
             "new": novas, "imported": importadas}
+
+
+def _mesma_conta(db: Session, ligacoes: list[int], c: dict) -> Optional[BankAccount]:
+    """A conta da ligação anterior que é esta. O Revolut tem o mesmo IBAN para
+    todas as moedas, por isso a moeda conta; sem IBAN (o cartão da Caixa)
+    compara-se o nome."""
+    iban = (c.get("iban") or "").replace(" ", "")
+    for conta in db.query(BankAccount).filter(BankAccount.connection_id.in_(ligacoes)).all():
+        if conta.connection_id not in ligacoes:
+            continue                         # já adoptada por outra conta desta sessão
+        if (conta.currency or "EUR") != (c.get("currency") or "EUR"):
+            continue
+        if iban and conta.iban:
+            if conta.iban.replace(" ", "")[-8:] == iban[-8:]:
+                return conta
+        elif not iban and not conta.iban and (conta.name or "") == (c.get("name") or ""):
+            return conta
+    return None
 
 
 def _categoriza(descricao: str, db: Session) -> str:

@@ -253,6 +253,45 @@ def sync_reminders() -> None:
             time.sleep(20)
 
 
+def sync_calendario() -> None:
+    """Os eventos da NAS no Calendário da Apple. Pendurado na NAS até haver o
+    que escrever; o que foi escrito e não chegou lá encontra-se na passagem
+    seguinte pelo título e pela hora, por isso não precisa de ficheiro pendente."""
+    import apple_calendario as ac
+
+    acesso = False
+    while True:
+        try:
+            if not acesso:
+                # Logo ao arrancar: é aqui que o macOS pergunta, e não à primeira
+                # vez que houver um evento para escrever.
+                ac.calendarios()
+                acesso = True
+            ops = _pedido("POST", "/api/ingest/calendar/plan")["ops"]
+            if ops["upsert"] or ops["delete"]:
+                resultado = ac.aplica(ops)
+                conta = _pedido("POST", "/api/ingest/calendar/applied",
+                                json={"ops": ops, "result": resultado})["conta"]
+                print(f"[agent] calendário: {ac.resumo(conta)}", flush=True)
+                if conta.get("erros"):
+                    # O que falhou volta no plano seguinte: sem pausa era um ciclo.
+                    print(f"[agent] calendário erros: {conta['erros'][:3]}", file=sys.stderr, flush=True)
+                    time.sleep(120)
+            _pedido("GET", "/api/ingest/calendar/wait", timeout=40, params={"timeout": 25})
+        except ac.SemAcesso as e:
+            print(f"[agent] calendário sem acesso: {e}", file=sys.stderr, flush=True)
+            try:
+                _pedido("POST", "/api/ingest/calendar/error", json={
+                    "error": "O Mac não deu acesso ao Calendário ao agente. Definições do Sistema → "
+                             "Privacidade e Segurança → Calendários."})
+            except Exception:
+                pass
+            time.sleep(300)
+        except Exception as e:
+            print(f"[agent] calendário erro: {e}", file=sys.stderr, flush=True)
+            time.sleep(20)
+
+
 def start_tracker() -> subprocess.Popen | None:
     script = BACKEND / "app_tracker.py"
     if not script.exists() or sys.platform != "darwin":
@@ -281,6 +320,8 @@ def main() -> None:
         threading.Thread(target=push_champ_select, daemon=True).start()
         if os.environ.get("AGENT_REMINDERS", "1") == "1":
             threading.Thread(target=sync_reminders, daemon=True).start()
+        if os.environ.get("AGENT_CALENDAR", "1") == "1":
+            threading.Thread(target=sync_calendario, daemon=True).start()
 
     print(f"[agent] a empurrar para {CLOUD_URL} a cada {INTERVAL}s", flush=True)
     while True:

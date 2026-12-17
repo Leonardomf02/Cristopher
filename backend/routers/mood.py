@@ -92,16 +92,37 @@ def list_journals(
     return q.order_by(DailyJournal.date.desc()).all()
 
 
+_NOMES_DE_DIARIO = ("journal", "jornal", "diário", "diario")
+
+
+def marca_habito_do_diario(db: Session, dia: date) -> int:
+    """Escrever no diário é o hábito do journaling feito ("Jornaling daily").
+    Devolve quantos hábitos marcou."""
+    from models import Habit, HabitCompletion
+    habitos = [h for h in db.query(Habit).filter(Habit.active == True).all()  # noqa: E712
+               if any(p in (h.name or "").lower() for p in _NOMES_DE_DIARIO)]
+    marcados = 0
+    for h in habitos:
+        if db.query(HabitCompletion).filter(HabitCompletion.habit_id == h.id,
+                                            HabitCompletion.date == dia).first():
+            continue
+        db.add(HabitCompletion(habit_id=h.id, date=dia, notes="pelo diário",
+                               completed_at=datetime.now().strftime("%H:%M")))
+        marcados += 1
+    return marcados
+
+
 @router.post("/journal", response_model=JournalOut)
 def create_or_update_journal(data: JournalCreate, db: Session = Depends(get_db)):
     existing = db.query(DailyJournal).filter(DailyJournal.date == data.date).first()
     if existing:
         existing.content = data.content
-        db.commit()
-        db.refresh(existing)
-        return existing
-    entry = DailyJournal(**data.model_dump())
-    db.add(entry)
+        entry = existing
+    else:
+        entry = DailyJournal(**data.model_dump())
+        db.add(entry)
+    if data.content.strip():
+        marca_habito_do_diario(db, data.date)
     db.commit()
     db.refresh(entry)
     return entry

@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import date, datetime
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 # Alias para usar em anotações opcionais: um campo chamado `date` com default
 # sombreia o tipo `date` na sua própria anotação (resolve para NoneType). Usar
@@ -402,16 +402,21 @@ class TripGajaOut(BaseModel):
 
 # ── Lists ────────────────────────────────────────────────────────
 
+ListKind = Literal["tarefas", "simples"]
+
+
 class UserListCreate(BaseModel):
     name: str
     icon: str = "📝"
     color: str = "#3B82F6"
+    kind: ListKind = "tarefas"
 
 
 class UserListUpdate(BaseModel):
     name: Optional[str] = None
     icon: Optional[str] = None
     color: Optional[str] = None
+    kind: Optional[ListKind] = None
 
 
 class UserListReorder(BaseModel):
@@ -423,6 +428,7 @@ class UserListOut(BaseModel):
     name: str
     icon: str
     color: str
+    kind: str = "tarefas"
     position: int = 0
     item_count: int = 0
     checked_count: int = 0

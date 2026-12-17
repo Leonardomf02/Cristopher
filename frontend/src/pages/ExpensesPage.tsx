@@ -142,6 +142,13 @@ function BancoLigado() {
     if (!st) return;
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
+    const recusa = params.get('error');
+    if (!code && recusa) {
+      // o banco devolve o motivo no endereço quando não autoriza; era engolido
+      window.history.replaceState({}, '', '/expenses');
+      setErro(`o banco não autorizou: ${params.get('error_description') || recusa}`);
+      return;
+    }
     if (!code) return;
     const pendente = st.connections.find(c => c.status === 'pendente');
     if (!pendente) return;
@@ -732,7 +739,13 @@ export default function ExpensesPage() {
   const [sortBy, setSortBy] = useState<'date' | 'amount'>('date');
 
   // Aba activa dentro da página de Gastos
-  const [tab, setTab] = useState<'resumo' | 'ano' | 'viagens' | 'transacoes' | 'orcamento' | 'wishlist'>('resumo');
+  // Ao voltar do banco o endereço traz o código da autorização, e quem o lê é o
+  // cartão do Banco, que só existe no Orçamento: abrindo no Resumo o código
+  // nunca era usado e a renovação ficava eternamente "pendente".
+  const [tab, setTab] = useState<'resumo' | 'ano' | 'viagens' | 'transacoes' | 'orcamento' | 'wishlist'>(() => {
+    const q = new URLSearchParams(window.location.search);
+    return q.has('code') || q.has('error') ? 'orcamento' : 'resumo';
+  });
   const [planos, setPlanos] = useState<Record<number, WishPlan>>({});
   const [aVigiar, setAVigiar] = useState<number | null>(null);
 

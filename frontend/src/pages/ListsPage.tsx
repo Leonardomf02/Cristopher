@@ -4,13 +4,97 @@ import { pt } from 'date-fns/locale';
 import { ComecarTarefa } from '../ComecarTarefa';
 import {
   Plus, X, Trash2, Check, Flag, Calendar, GripVertical, Pencil,
-  FileText, ChevronDown, RefreshCw, ArrowRightLeft,
+  FileText, ChevronDown, RefreshCw, ArrowRightLeft, ArrowUpDown,
 } from 'lucide-react';
+import {
+  DndContext, DragOverlay, MouseSensor, TouchSensor, useSensor, useSensors, useDraggable, closestCenter,
+  type CollisionDetection, type DragEndEvent, type DragMoveEvent, type DragStartEvent, type Modifier,
+  type UniqueIdentifier,
+} from '@dnd-kit/core';
+import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from '@dnd-kit/sortable';
+import { CSS, getEventCoordinates } from '@dnd-kit/utilities';
 import { listsApi } from '../api';
-import { UserList, ListItem } from '../types';
+import { UserList, ListItem, ListKind } from '../types';
+
+// O arrasto nunca começa num botão, num campo ou no editor aberto: aí o rato é
+// para escrever, carimbar ou carregar no ▶.
+const INTERATIVO = 'button, textarea, input, select, a, [data-sem-arrastar]';
+const podeArrastar = (alvo: EventTarget | null) =>
+  !(alvo instanceof Element && alvo.closest(INTERATIVO));
+
+class RatoSensor extends MouseSensor {
+  static activators = [{
+    eventName: 'onMouseDown' as const,
+    handler: ({ nativeEvent: e }: React.MouseEvent) => e.button === 0 && podeArrastar(e.target),
+  }];
+}
+
+class ToqueSensor extends TouchSensor {
+  static activators = [{
+    eventName: 'onTouchStart' as const,
+    handler: ({ nativeEvent: e }: React.TouchEvent) => podeArrastar(e.target),
+  }];
+}
+
+/** Um reminder por fazer que se ordena. Enquanto anda na mão, o lugar dele é
+ *  um espaço tracejado do mesmo tamanho; as outras linhas deslizam por
+ *  transformação, sem mexer no DOM a meio do gesto. */
+function LinhaOrdenavel({ id, children }: { id: number; children: React.ReactNode }) {
+  const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <div ref={setNodeRef} {...attributes} {...listeners} tabIndex={-1}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className="relative outline-none touch-manipulation">
+      <div className={isDragging ? 'invisible' : undefined}>{children}</div>
+      {isDragging && (
+        <div className="absolute inset-1.5 rounded-xl border-2 border-dashed border-blue-500/40 bg-blue-500/[0.06]" />
+      )}
+    </div>
+  );
+}
+
+/** Um feito: não se ordena, mas pode ir para outra lista. */
+function LinhaArrastavel({ id, children }: { id: string; children: React.ReactNode }) {
+  const { setNodeRef, attributes, listeners, isDragging } = useDraggable({ id });
+  return (
+    <div ref={setNodeRef} {...attributes} {...listeners} tabIndex={-1}
+      className={`outline-none touch-manipulation ${isDragging ? 'opacity-20' : ''}`}>
+      {children}
+    </div>
+  );
+}
+
+/** O reminder na mão. A caminho de outra lista encolhe para junto do cursor:
+ *  com a largura da lista tapava meio ecrã. */
+function CartaoNaMao({ item, compacto, destino }: { item: ListItem; compacto: boolean; destino: string | null }) {
+  const prio = PRIORITY_LABELS.find(p => p.value === item.priority);
+  return (
+    <div className="relative cursor-grabbing" style={{ width: compacto ? 280 : '100%', height: compacto ? 44 : '100%' }}>
+      {destino && (
+        <span className="absolute -top-7 left-3 px-2 py-0.5 rounded-lg text-[11px] font-medium bg-blue-600 text-white shadow-lg whitespace-nowrap">
+          largar em {destino}
+        </span>
+      )}
+      <div className="flex items-center gap-3 px-4 rounded-xl bg-[#1f1f1f] ring-1 ring-blue-500/60
+                      shadow-2xl shadow-black/60 rotate-[0.8deg] scale-[1.02]"
+        // a altura da linha que se agarrou (com o editor aberto seria enorme)
+        style={{ height: compacto ? 44 : '100%', maxHeight: 80 }}>
+        <span className={`w-5 h-5 rounded-full border-2 shrink-0 ${
+          item.checked ? 'border-green-500 bg-green-500' : 'border-gray-500'}`} />
+        <span className={`text-sm flex-1 min-w-0 truncate ${item.checked ? 'line-through text-gray-400' : ''}`}>{item.text}</span>
+        {item.priority > 0 && prio && <span className={`text-xs font-bold ${prio.color}`}>{prio.icon}</span>}
+      </div>
+    </div>
+  );
+}
 
 const LIST_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#06B6D4', '#F97316'];
 const LIST_ICONS = ['🛒', '📝', '🎁', '📦', '🎯', '💡', '📚', '🏋️', '🎮', '✈️', '🍔', '💊'];
+const TIPOS_DE_LISTA: { value: ListKind; label: string; desc: string }[] = [
+  { value: 'tarefas', label: 'Tarefas', desc: 'datas, prioridade, cronómetro; entram nas sugestões do dia' },
+  { value: 'simples', label: 'Lista simples', desc: 'compras, sonhos, ideias — só se riscam' },
+];
+
 const PRIORITY_LABELS = [
   { value: 0, label: 'Nenhuma', color: 'text-gray-500' },
   { value: 1, label: 'Baixa', color: 'text-blue-400', icon: '!' },
@@ -24,6 +108,25 @@ const PRIORITY_LABELS = [
  *  é este — "12 mai 2025" diz o que é preciso, "12 mai" chega para o ano
  *  corrente. */
 type Campos = { notes: string; due_date: string | null; due_time: string | null; priority: number };
+type Ordem = 'manual' | 'data_asc' | 'data_desc';
+const ORDENS: { value: Ordem; label: string; title: string }[] = [
+  { value: 'manual', label: 'manual', title: 'pela ordem em que os arrastaste' },
+  { value: 'data_asc', label: 'data ↑', title: 'prioridade primeiro, depois os mais antigos (data em que foram apontados)' },
+  { value: 'data_desc', label: 'data ↓', title: 'prioridade primeiro, depois os mais recentes (data em que foram apontados)' },
+];
+
+// Manual é livre: fica onde ele o largou, mesmo acima de um !!!. A prioridade
+// primeiro é das ordens por data. No manual só desempata posições iguais — os
+// que vêm da Apple nascem todos na posição 1 e assim aparecem como antes.
+function ordena(itens: ListItem[], ordem: Ordem): ListItem[] {
+  const quando = (i: ListItem) => (i.created_at ? new Date(i.created_at).getTime() : 0);
+  return [...itens].sort((a, b) => {
+    if (ordem === 'manual') return a.position - b.position || b.priority - a.priority || a.id - b.id;
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    if (ordem === 'data_asc') return quando(a) - quando(b) || a.id - b.id;
+    return quando(b) - quando(a) || b.id - a.id;
+  });
+}
 
 function dataCurta(iso: string): string {
   const d = new Date(iso);
@@ -36,7 +139,7 @@ export default function ListsPage() {
   const [items, setItems] = useState<ListItem[]>([]);
   // O mesmo formulário cria e edita: sem `id` é uma lista nova, com `id` é a
   // lista que ele foi mexer.
-  const [formLista, setFormLista] = useState<{ id?: number; name: string; icon: string; color: string } | null>(null);
+  const [formLista, setFormLista] = useState<{ id?: number; name: string; icon: string; color: string; kind: ListKind } | null>(null);
   const [newItemText, setNewItemText] = useState('');
   // O que se escolhe para a nota nova enquanto se escreve (o mesmo painel da
   // edição). Some quando ela é adicionada.
@@ -186,23 +289,50 @@ export default function ListsPage() {
     setDropIndex(null);
   };
 
-  // ── Arrastar um reminder para outra lista ──
-  // Rato: agarra-se e arrasta-se. Dedo: toque longo e arrasta-se (como as
-  // listas) — um toque curto continua a abrir a edição e um deslize continua a
-  // rolar a página.
+  // ── Arrastar reminders ──
+  // Dentro da lista muda a ordem; largado numa lista da coluna, muda de lista.
+  // Rato: agarra-se e arrasta-se. Dedo: toque longo (como as listas). É o
+  // @dnd-kit: feito à mão falhava com um rato a sério (ver o CLAUDE.md).
   const listasBoxRef = useRef<HTMLDivElement>(null);
-  const itemDragRef = useRef<{ item: ListItem; x: number; y: number; timer?: number; active: boolean;
-                               pointerId: number; el: HTMLElement; toque: boolean } | null>(null);
-  const [itemArrastado, setItemArrastado] = useState<{ item: ListItem; x: number; y: number; toque?: boolean } | null>(null);
+  const itensBoxRef = useRef<HTMLDivElement>(null);
+  const [ativo, setAtivo] = useState<ListItem | null>(null);
   const [listaAlvo, setListaAlvo] = useState<number | null>(null);
+  const [compacto, setCompacto] = useState(false);
+  const compactoRef = useRef(false);
+  const [semAnimacaoDeLargar, setSemAnimacaoDeLargar] = useState(false);
+  const arrastandoRef = useRef(false);
   const acabouDeArrastar = useRef(false);
-
-  // Enquanto se arrasta, o dedo não rola a página.
+  // Onde está o cursor (ou o dedo), lido dos eventos. O `delta` do dnd-kit conta
+  // o scroll que a lista fez sozinha a meio do gesto, e somá-lo à posição
+  // inicial dava um sítio onde o cursor não estava: largado numa lista da
+  // coluna depois de a lista rolar, o reminder não ia para lá.
+  const ponteiroRef = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => {
-    const trava = (ev: TouchEvent) => { if (itemDragRef.current?.active) ev.preventDefault(); };
-    document.addEventListener('touchmove', trava, { passive: false });
-    return () => document.removeEventListener('touchmove', trava);
+    const guarda = (e: PointerEvent | TouchEvent) => {
+      if (!arrastandoRef.current) return;
+      const t = 'touches' in e ? e.touches[0] : e;
+      if (t) ponteiroRef.current = { x: t.clientX, y: t.clientY };
+    };
+    window.addEventListener('pointermove', guarda, { passive: true });
+    window.addEventListener('touchmove', guarda, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', guarda);
+      window.removeEventListener('touchmove', guarda);
+    };
   }, []);
+
+  const sensores = useSensors(
+    useSensor(RatoSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(ToqueSensor, { activationConstraint: { delay: 300, tolerance: 8 } }),
+  );
+
+  // Manual é a ordem que ele arrastou; as outras são pela data em que o
+  // reminder foi apontado, com a prioridade à frente.
+  const [ordem, setOrdem] = useState<Ordem>(() => {
+    const v = localStorage.getItem('reminders_ordem');
+    return v === 'data_asc' || v === 'data_desc' ? v : 'manual';
+  });
+  useEffect(() => { localStorage.setItem('reminders_ordem', ordem); }, [ordem]);
 
   // O que ele escreve no iPhone chega à base sozinho, mas a página só lia uma
   // vez ao abrir: com ela aberta, o reminder novo ficava invisível até ao F5.
@@ -210,12 +340,12 @@ export default function ListsPage() {
   listaAbertaRef.current = selectedList?.id ?? null;
   useEffect(() => {
     const refresca = () => {
-      if (document.hidden || itemDragRef.current?.active) return;
+      if (document.hidden || arrastandoRef.current) return;
       listsApi.list().then(setLists).catch(() => {});
       const id = listaAbertaRef.current;
       if (id != null) {
         listsApi.getItems(id).then(data => {
-          if (listaAbertaRef.current === id) setItems(data);
+          if (listaAbertaRef.current === id && !arrastandoRef.current) setItems(data);
         }).catch(() => {});
       }
     };
@@ -238,65 +368,97 @@ export default function ListsPage() {
     return k >= 0 ? lists[k]?.id ?? null : null;
   }
 
-  function comecaArrastar(x: number, y: number) {
-    const st = itemDragRef.current;
-    if (!st) return;
-    st.active = true;
-    st.el.setPointerCapture?.(st.pointerId);
-    setItemArrastado({ item: st.item, x, y, toque: st.toque });
+  const idDoItem = (id: UniqueIdentifier) => (typeof id === 'number' ? id : Number(String(id).slice(1)));
+  const itemPorId = (id: UniqueIdentifier) => items.find(i => i.id === idDoItem(id)) || null;
+
+
+  // Por cima de uma lista da coluna nada se reordena.
+  const deteccao: CollisionDetection = args => {
+    const p = args.pointerCoordinates;
+    if (p && listaDebaixo(p.x, p.y) != null) return [];
+    return closestCenter(args);
+  };
+
+  // Compacto, o cartão vai com o canto junto ao cursor em vez de manter o ponto
+  // onde foi agarrado (que numa linha larga ficava longe dele).
+  const colaAoCursor: Modifier = ({ transform, activatorEvent, draggingNodeRect }) => {
+    if (!compactoRef.current || !activatorEvent || !draggingNodeRect) return transform;
+    const c = getEventCoordinates(activatorEvent);
+    if (!c) return transform;
+    return { ...transform,
+      x: transform.x + c.x - draggingNodeRect.left - 22,
+      y: transform.y + c.y - draggingNodeRect.top - 22 };
+  };
+
+  function aoComecar(e: DragStartEvent) {
+    arrastandoRef.current = true;
+    ponteiroRef.current = e.activatorEvent ? getEventCoordinates(e.activatorEvent) : null;
+    setSemAnimacaoDeLargar(false);
+    setAtivo(itemPorId(e.active.id));
     navigator.vibrate?.(10);
   }
 
-  const itemPointerDown = (e: React.PointerEvent, item: ListItem) => {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, textarea, input, select, a')) return;
-    const st = { item, x: e.clientX, y: e.clientY, active: false, pointerId: e.pointerId,
-                 el: e.currentTarget as HTMLElement, timer: undefined as number | undefined,
-                 toque: e.pointerType !== 'mouse' };
-    itemDragRef.current = st;
-    if (e.pointerType !== 'mouse') {
-      const { clientX, clientY } = e;
-      st.timer = window.setTimeout(() => comecaArrastar(clientX, clientY), 350);
-    }
-  };
-
-  const itemPointerMove = (e: React.PointerEvent) => {
-    const st = itemDragRef.current;
-    if (!st) return;
-    const d = Math.hypot(e.clientX - st.x, e.clientY - st.y);
-    if (!st.active) {
-      if (e.pointerType === 'mouse') { if (d > 6) comecaArrastar(e.clientX, e.clientY); }
-      else if (d > 8) { clearTimeout(st.timer); itemDragRef.current = null; }   // estava a rolar
-      return;
-    }
-    e.preventDefault();
-    setItemArrastado({ item: st.item, x: e.clientX, y: e.clientY, toque: st.toque });
-    setListaAlvo(listaDebaixo(e.clientX, e.clientY));
+  function aoMover(_e: DragMoveEvent) {
+    const p = ponteiroRef.current;
+    if (!p) return;
+    const lista = listaDebaixo(p.x, p.y);
+    setListaAlvo(lista);
+    const caixa = itensBoxRef.current?.getBoundingClientRect();
+    const fora = lista != null || !caixa || p.x < caixa.left || p.x > caixa.right
+      || p.y < caixa.top - 40 || p.y > caixa.bottom + 40;
+    compactoRef.current = fora;
+    setCompacto(fora);
     // No telemóvel as listas são uma fila que rola para o lado: encostar o dedo
     // à ponta leva-a a mostrar as que estão escondidas.
     const box = listasBoxRef.current;
     if (box && box.scrollWidth > box.clientWidth) {
       const b = box.getBoundingClientRect();
-      if (e.clientY >= b.top - 20 && e.clientY <= b.bottom + 20) {
-        if (e.clientX < b.left + 40) box.scrollLeft -= 14;
-        else if (e.clientX > b.right - 40) box.scrollLeft += 14;
+      if (p.y >= b.top - 20 && p.y <= b.bottom + 20) {
+        if (p.x < b.left + 40) box.scrollLeft -= 14;
+        else if (p.x > b.right - 40) box.scrollLeft += 14;
       }
     }
-  };
+  }
 
-  const itemPointerUp = (e: React.PointerEvent) => {
-    const st = itemDragRef.current;
-    itemDragRef.current = null;
-    if (!st) return;
-    clearTimeout(st.timer);
-    if (!st.active) return;
+  function acaba() {
+    arrastandoRef.current = false;
+    compactoRef.current = false;
+    setAtivo(null);
+    setListaAlvo(null);
+    setCompacto(false);
+  }
+
+  function aoLargar(e: DragEndEvent) {
+    const item = itemPorId(e.active.id);
+    const p = ponteiroRef.current;
+    const alvo = p ? listaDebaixo(p.x, p.y) : null;
+    acaba();
     acabouDeArrastar.current = true;                    // o clique que vem a seguir não abre a edição
     setTimeout(() => { acabouDeArrastar.current = false; }, 0);
-    const alvo = e.type === 'pointercancel' ? null : listaDebaixo(e.clientX, e.clientY);
-    setItemArrastado(null);
-    setListaAlvo(null);
-    if (alvo && alvo !== st.item.list_id) moveItem(st.item, alvo);
-  };
+    if (!item) return;
+    if (alvo != null && alvo !== item.list_id) {
+      setSemAnimacaoDeLargar(true);
+      moveItem(item, alvo);
+      return;
+    }
+    if (item.checked || !e.over || e.over.id === e.active.id) return;
+    const ids = ordena(items.filter(i => !i.checked), ordem).map(i => i.id);
+    const de = ids.indexOf(item.id);
+    const para = ids.indexOf(idDoItem(e.over.id));
+    if (de < 0 || para < 0) return;
+    reordena(arrayMove(ids, de, para));
+  }
+
+  // A ordem que se vê passa a ser a manual — se estava por data, é dela que se
+  // parte.
+  async function reordena(idsPorFazer: number[]) {
+    if (!selectedList) return;
+    const ids = [...idsPorFazer, ...items.filter(i => i.checked).map(i => i.id)];
+    const pos = new Map(ids.map((id, n) => [id, n + 1]));
+    setItems(prev => prev.map(i => ({ ...i, position: pos.get(i.id) ?? i.position })));
+    setOrdem('manual');
+    try { await listsApi.reorderItems(selectedList.id, ids); } catch { loadItems(selectedList.id); }
+  }
 
   async function moveItem(item: ListItem, listaId: number) {
     setItems(prev => prev.filter(i => i.id !== item.id));
@@ -353,11 +515,16 @@ export default function ListsPage() {
   }
 
   async function updateItemField(itemId: number, field: string, value: any) {
+    // Sem mudança não se grava: o blur de abrir outro reminder mandava sempre
+    // um PUT, e cada um é uma edição nova a competir com a da Apple.
+    const atual = items.find(i => i.id === itemId);
+    if (atual && (atual as any)[field] === value) return;
     await listsApi.updateItem(itemId, { [field]: value });
     loadItems(selectedList!.id);
-    if (selectedItem?.id === itemId) {
-      setSelectedItem(prev => prev ? { ...prev, [field]: value } : null);
-    }
+    // O id compara-se dentro do updater: quando o PUT volta, ele pode já ter
+    // aberto outro reminder, e o texto deste ia parar ao outro (e era gravado
+    // nele no blur seguinte).
+    setSelectedItem(prev => prev?.id === itemId ? { ...prev, [field]: value } : prev);
   }
 
   function getPriorityInfo(priority: number) {
@@ -375,6 +542,9 @@ export default function ListsPage() {
   function renderCampos(v: Campos, muda: (campo: keyof Campos, valor: any) => void,
                         grava: (campo: keyof Campos, valor: any) => void = () => {}) {
     const altera = (campo: keyof Campos, valor: any) => { muda(campo, valor); grava(campo, valor); };
+    // Numa lista simples (compras, sonhos) uma data limite e uma prioridade são
+    // ruído: fica só a nota. Uma data que já venha do iPhone continua a ver-se.
+    const simples = selectedList?.kind === 'simples';
     return (
       <>
         <div>
@@ -390,6 +560,7 @@ export default function ListsPage() {
           />
         </div>
 
+        {!simples && <>
         <div>
           <label className="text-[11px] text-gray-500 mb-1 block flex items-center gap-1">
             <Calendar size={11} /> Data limite
@@ -453,6 +624,7 @@ export default function ListsPage() {
             ))}
           </div>
         </div>
+        </>}
       </>
     );
   }
@@ -462,7 +634,7 @@ export default function ListsPage() {
   // aqui só ficam notas, data limite e prioridade. Compacta de propósito.
   function renderItemEditor(item: ListItem) {
     return (
-      <div className="px-3 pb-3 pt-1 bg-white/[0.02] border-t border-[#1a1a1a] space-y-2.5">
+      <div data-sem-arrastar className="px-3 pb-3 pt-1 bg-white/[0.02] border-t border-[#1a1a1a] space-y-2.5">
         {renderCampos(
           item,
           (campo, valor) => setSelectedItem(prev => prev ? { ...prev, [campo]: valor } : null),
@@ -503,11 +675,7 @@ export default function ListsPage() {
     );
   }
 
-  const uncheckedItems = items.filter(i => !i.checked).sort((a, b) => {
-    // Sort by priority desc, then position
-    if (b.priority !== a.priority) return b.priority - a.priority;
-    return a.position - b.position;
-  });
+  const uncheckedItems = ordena(items.filter(i => !i.checked), ordem);
   const checkedItems = items.filter(i => i.checked);
 
   // Painéis com a mesma altura vertical que o Calendário usa na vista Dia:
@@ -538,24 +706,12 @@ export default function ListsPage() {
 
   return (
     <div>
-      {/* O reminder que se está a arrastar, colado ao dedo/cursor. */}
-      {itemArrastado && (
-        // Preso dentro do ecrã, e no dedo vai por cima dele: por baixo, o dedo
-        // tapava a lista onde se ia largar.
-        <div className="fixed z-50 pointer-events-none w-max max-w-[min(70vw,420px)] truncate px-3 py-2 rounded-xl text-sm
-                        bg-[#222] border border-blue-500/60 shadow-2xl shadow-black/50"
-          style={{
-            left: Math.max(8, Math.min(itemArrastado.x + 14, window.innerWidth - Math.min(window.innerWidth * 0.7, 420) - 8)),
-            top: itemArrastado.toque ? Math.max(8, itemArrastado.y - 72) : itemArrastado.y + 14,
-          }}>
-          {itemArrastado.item.text}
-          <span className="block text-[11px] text-gray-400">
-            {listaAlvo && listaAlvo !== itemArrastado.item.list_id
-              ? `largar em ${lists.find(l => l.id === listaAlvo)?.name}`
-              : 'larga numa lista'}
-          </span>
-        </div>
-      )}
+      <DndContext sensors={sensores} collisionDetection={deteccao}
+        onDragStart={aoComecar} onDragMove={aoMover} onDragEnd={aoLargar} onDragCancel={acaba}
+        // A lista só rola com o cursor encostado à beira, e devagar: com a faixa
+        // de 12% e a aceleração por omissão, largar no último reminder à vista
+        // punha-a a fugir a mil píxeis por segundo.
+        autoScroll={{ threshold: { x: 0, y: 0.06 }, acceleration: 4, canScroll: () => !compactoRef.current }}>
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6 lg:mb-8">
         <div>
@@ -573,7 +729,7 @@ export default function ListsPage() {
               <span className="hidden sm:inline">Apple</span>
             </button>
           )}
-          <button onClick={() => setFormLista({ name: '', icon: '📝', color: '#3B82F6' })}
+          <button onClick={() => setFormLista({ name: '', icon: '📝', color: '#3B82F6', kind: 'tarefas' })}
             className="flex items-center gap-2 px-3 sm:px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl text-sm font-medium">
             <Plus size={16} /> <span className="hidden sm:inline">Nova Lista</span><span className="sm:hidden">Lista</span>
           </button>
@@ -599,7 +755,7 @@ export default function ListsPage() {
               className={`relative flex items-center gap-2 shrink-0 px-2.5 py-2 lg:p-3 rounded-xl cursor-pointer transition-colors group lg:touch-none ${
                 dragIndex === i ? 'opacity-90 shadow-xl shadow-black/40 bg-white/10'
                   : dropIndex === i && dragIndex !== null ? 'ring-1 ring-blue-500/60'
-                  : listaAlvo === list.id && itemArrastado && itemArrastado.item.list_id !== list.id
+                  : listaAlvo === list.id && ativo && ativo.list_id !== list.id
                     ? 'bg-blue-500/15 ring-2 ring-blue-500 border border-transparent'
                   : selectedList?.id === list.id
                     ? 'bg-white/10 border border-white/20'
@@ -617,7 +773,7 @@ export default function ListsPage() {
                 <p className="text-xs text-gray-500 whitespace-nowrap">{list.checked_count}/{list.item_count}</p>
               </div>
               <div className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: list.color }} />
-              <button onClick={e => { e.stopPropagation(); setFormLista({ id: list.id, name: list.name, icon: list.icon, color: list.color }); }}
+              <button onClick={e => { e.stopPropagation(); setFormLista({ id: list.id, name: list.name, icon: list.icon, color: list.color, kind: list.kind || 'tarefas' }); }}
                 title="editar lista"
                 className="hidden lg:block opacity-0 group-hover:opacity-100 text-gray-500 hover:text-white transition-all">
                 <Pencil size={13} />
@@ -646,10 +802,21 @@ export default function ListsPage() {
                   <h3 className="text-lg font-bold">{selectedList.name}</h3>
                   <p className="text-xs text-gray-500">
                     {selectedList.checked_count} de {selectedList.item_count} concluído{selectedList.item_count !== 1 ? 's' : ''}
+                    {selectedList.kind === 'simples' && <span className="ml-2 text-gray-600">· lista simples</span>}
                   </p>
                 </div>
+                <div className="ml-auto flex items-center gap-3">
+                {uncheckedItems.length > 1 && (
+                  <button type="button"
+                    onClick={() => setOrdem(o => ORDENS[(ORDENS.findIndex(x => x.value === o) + 1) % ORDENS.length].value)}
+                    title={`Ordenar: ${ORDENS.find(x => x.value === ordem)?.title}`}
+                    className="flex items-center gap-1 text-xs text-gray-500 hover:text-gray-200 transition-colors">
+                    <ArrowUpDown size={12} />
+                    {ORDENS.find(x => x.value === ordem)?.label}
+                  </button>
+                )}
                 {selectedList.item_count > 0 && (
-                  <div className="ml-auto flex items-center gap-2">
+                  <div className="flex items-center gap-2">
                     <div className="w-32 h-2 bg-[#222] rounded-full overflow-hidden">
                       <div className="h-full rounded-full transition-all"
                         style={{
@@ -662,6 +829,7 @@ export default function ListsPage() {
                     </span>
                   </div>
                 )}
+                </div>
               </div>
 
               {/* Add item */}
@@ -685,20 +853,17 @@ export default function ListsPage() {
 
               {/* Items list — carregar num item abre a edição dele próprio, em
                   vez de um modal ao lado. */}
-              <div className="flex-1 overflow-y-auto">
+              <div ref={itensBoxRef} className="flex-1 overflow-y-auto relative">
                 {/* Unchecked items */}
                 <div className="divide-y divide-[#1a1a1a]">
+                  <SortableContext items={uncheckedItems.map(i => i.id)} strategy={verticalListSortingStrategy}>
                   {uncheckedItems.map(item => (
-                    <div key={item.id}>
+                    <LinhaOrdenavel key={item.id} id={item.id}>
                       <div
                         onClick={() => abreOuFecha(item)}
-                        onPointerDown={e => itemPointerDown(e, item)}
-                        onPointerMove={itemPointerMove}
-                        onPointerUp={itemPointerUp}
-                        onPointerCancel={itemPointerUp}
                         className={`flex items-start gap-3 p-4 hover:bg-white/5 group cursor-pointer transition-colors select-none [-webkit-touch-callout:none] ${
                           selectedItem?.id === item.id ? 'bg-white/5' : ''
-                        } ${itemArrastado?.item.id === item.id ? 'opacity-40' : ''}`}>
+                        }`}>
                         <button onClick={e => { e.stopPropagation(); toggleItem(item); }}
                           className="w-5 h-5 mt-0.5 rounded-full border-2 border-gray-600 hover:border-blue-400 shrink-0 transition-colors" />
                         <div className="flex-1 min-w-0">
@@ -735,10 +900,12 @@ export default function ListsPage() {
                             )}
                             {/* Arranca o cronómetro; o reminder fica por fazer até
                                 ele o carimbar. */}
-                            <span onClick={e => e.stopPropagation()}>
-                              <ComecarTarefa nome={item.text} cor={selectedList?.color || '#3B82F6'}
-                                icone={selectedList?.icon || '📝'} />
-                            </span>
+                            {selectedList.kind !== 'simples' && (
+                              <span onClick={e => e.stopPropagation()}>
+                                <ComecarTarefa nome={item.text} cor={selectedList.color || '#3B82F6'}
+                                  icone={selectedList.icon || '📝'} />
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-3 mt-1">
                             {item.due_date && (
@@ -760,8 +927,9 @@ export default function ListsPage() {
                         </div>
                       </div>
                       {selectedItem?.id === item.id && renderItemEditor(selectedItem)}
-                    </div>
+                    </LinhaOrdenavel>
                   ))}
+                  </SortableContext>
                 </div>
 
                 {/* Checked items */}
@@ -777,13 +945,9 @@ export default function ListsPage() {
                     {showCompletedItems && (
                       <div className="divide-y divide-[#1a1a1a]">
                         {checkedItems.map(item => (
-                          <div key={item.id}>
+                          <LinhaArrastavel key={item.id} id={`f${item.id}`}>
                             <div
                               onClick={() => abreOuFecha(item)}
-                              onPointerDown={e => itemPointerDown(e, item)}
-                              onPointerMove={itemPointerMove}
-                              onPointerUp={itemPointerUp}
-                              onPointerCancel={itemPointerUp}
                               className={`flex items-start gap-3 p-4 hover:bg-white/5 group opacity-50 cursor-pointer select-none [-webkit-touch-callout:none] ${
                                 selectedItem?.id === item.id ? 'bg-white/5 !opacity-70' : ''
                               }`}>
@@ -820,7 +984,7 @@ export default function ListsPage() {
                               </div>
                             </div>
                             {selectedItem?.id === item.id && renderItemEditor(selectedItem)}
-                          </div>
+                          </LinhaArrastavel>
                         ))}
                       </div>
                     )}
@@ -860,6 +1024,21 @@ export default function ListsPage() {
                 onKeyDown={e => { if (e.key === 'Enter') saveList(); }}
                 className="w-full bg-[#222] border border-[#333] rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-blue-500"
                 autoFocus />
+
+              <div>
+                <label className="text-xs text-gray-500 block mb-2">Tipo</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {TIPOS_DE_LISTA.map(t => (
+                    <button key={t.value} type="button" onClick={() => setFormLista(f => f && ({ ...f, kind: t.value }))}
+                      className={`text-left px-3 py-2 rounded-xl transition-all ${
+                        formLista.kind === t.value ? 'bg-blue-600/20 ring-2 ring-blue-500' : 'bg-[#222] hover:bg-[#2a2a2a]'
+                      }`}>
+                      <span className="block text-sm font-medium">{t.label}</span>
+                      <span className="block text-[11px] text-gray-500 leading-snug">{t.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <div>
                 <label className="text-xs text-gray-500 block mb-2">Ícone</label>
@@ -906,6 +1085,17 @@ export default function ListsPage() {
           </div>
         </div>
       )}
+      {/* O reminder na mão: segue o cursor pelo ponto onde foi agarrado. */}
+      <DragOverlay modifiers={[colaAoCursor]} zIndex={60}
+        dropAnimation={semAnimacaoDeLargar ? null : { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' }}>
+        {ativo ? (
+          <CartaoNaMao item={ativo} compacto={compacto}
+            destino={listaAlvo != null && listaAlvo !== ativo.list_id
+              ? `${lists.find(l => l.id === listaAlvo)?.icon ?? ''} ${lists.find(l => l.id === listaAlvo)?.name ?? ''}`.trim()
+              : null} />
+        ) : null}
+      </DragOverlay>
+      </DndContext>
     </div>
   );
 }

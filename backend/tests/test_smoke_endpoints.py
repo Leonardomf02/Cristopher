@@ -36,6 +36,7 @@ FORA = (
     "/api/spotify/search", "/api/code-activity/weekly-summary", "/api/mood/journal-draft",
     "/api/mood/journal-prompts", "/api/habits/suggestions", "/api/backups/run",
     "/api/ingest/reminders/wait",   # espera longa do agente: ficava 25s pendurado
+    "/api/ingest/calendar/wait",
 )
 
 

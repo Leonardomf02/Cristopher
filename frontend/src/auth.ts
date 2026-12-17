@@ -38,8 +38,13 @@ export function installFetchInterceptor() {
     const token = getToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
 
-    const res = await orig(url, { ...init, headers });
-    if (res.status === 401) {
+    // credentials: o cookie da sessão também vai, para o caso de o backend
+    // viver noutra origem (VITE_API_URL)
+    const res = await orig(url, { credentials: API_BASE ? 'include' : 'same-origin', ...init, headers });
+    // a sessão renova-se sozinha enquanto a app é usada
+    const novo = res.headers.get('X-Cristopher-Token');
+    if (novo) setToken(novo);
+    if (res.status === 401 && !input.startsWith('/api/auth/login')) {
       clearToken();
       window.dispatchEvent(new Event('cristopher:unauthorized'));
     }

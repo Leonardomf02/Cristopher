@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import type { ClipboardEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Note } from '../types';
+import { cabecalhoDoDia, comDataSeFaltar, marcaDatada, precisaDeData, separador } from './dataNaNota';
 
 export const scrollKey = (id: number) => `noteScroll:${id}`;
 export const viewModeKey = (id: number) => `noteViewMode:${id}`;
@@ -43,6 +44,15 @@ export function NoteBody({ note, mode, onContentChange, dense = false }: {
   // O caderno é contentEditable: o DOM é a fonte enquanto se escreve, por isso só se
   // reescreve quando o texto muda por fora (outra nota, gravação vinda do servidor).
   const ownValue = useRef<string | null>(null);
+  // Depois de pôr a data, o cursor tem de ficar onde ele estava a escrever.
+  const cursorPendente = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const ta = scrollRef.current;
+    if (ta && cursorPendente.current !== null) {
+      ta.setSelectionRange(cursorPendente.current, cursorPendente.current);
+      cursorPendente.current = null;
+    }
+  });
 
   useEffect(() => { localStorage.setItem(pageKey(note.id), String(page)); }, [page, note.id]);
 
@@ -167,6 +177,27 @@ export function NoteBody({ note, mode, onContentChange, dense = false }: {
     requestAnimationFrame(syncCaretPage);
   };
 
+  // No caderno o texto vive no DOM, por isso a data entra antes da tecla, pelo
+  // mesmo caminho da escrita (fica no desfazer como se ele a tivesse escrito).
+  useEffect(() => {
+    const el = columnsRef.current;
+    if (mode !== 'pages' || !el) return;
+    const antesDaTecla = (e: InputEvent) => {
+      if (e.inputType !== 'insertText' || !e.data?.trim()) return;
+      if (!precisaDeData(note.id, el.innerText)) return;
+      const lados = textoAosLadosDoCursor(el);
+      if (!lados) return;
+      const linhaAntes = lados.antes.slice(lados.antes.lastIndexOf('\n') + 1);
+      const linhaDepois = lados.depois.split('\n')[0];
+      if (linhaAntes || linhaDepois) return;
+      e.preventDefault();
+      marcaDatada(note.id);
+      document.execCommand('insertText', false, separador(lados.antes) + cabecalhoDoDia() + '\n' + e.data);
+    };
+    el.addEventListener('beforeinput', antesDaTecla);
+    return () => el.removeEventListener('beforeinput', antesDaTecla);
+  }, [mode, note.id, pageW > 0 && pageH > 0]);
+
   const onPaste = (e: ClipboardEvent) => {
     e.preventDefault();
     const text = e.clipboardData.getData('text/plain');
@@ -181,7 +212,11 @@ export function NoteBody({ note, mode, onContentChange, dense = false }: {
       <textarea
         ref={scrollRef}
         value={note.content}
-        onChange={e => onContentChange(e.target.value)}
+        onChange={e => {
+          const comData = comDataSeFaltar(note.id, note.content || '', e.target.value, e.target.selectionStart);
+          if (comData) cursorPendente.current = comData.cursor;
+          onContentChange(comData ? comData.texto : e.target.value);
+        }}
         onScroll={saveScroll}
         placeholder="Começa a escrever..."
         className={`flex-1 min-h-0 w-full bg-transparent focus:outline-none resize-none placeholder-gray-600 ${textCls}`}
@@ -242,4 +277,28 @@ export function NoteBody({ note, mode, onContentChange, dense = false }: {
       </div>
     </div>
   );
+}
+
+/** O texto antes e depois do cursor, como o innerText o vê (com as mudanças de
+ *  linha dos <div> e <br> que o contentEditable cria). Põe-se uma marca no
+ *  sítio do cursor, lê-se, e tira-se — sem eventos de input pelo meio. A marca
+ *  parte o nó de texto em dois, mas o primeiro fica com o mesmo nó e posição,
+ *  por isso o cursor volta exactamente onde estava. */
+function textoAosLadosDoCursor(el: HTMLElement): { antes: string; depois: string } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const r = sel.getRangeAt(0);
+  if (!el.contains(r.startContainer)) return null;
+  const { startContainer, startOffset } = r;
+  const marca = document.createElement('span');
+  marca.textContent = '\uE000';
+  const aqui = r.cloneRange();
+  aqui.collapse(true);
+  aqui.insertNode(marca);
+  const texto = el.innerText;
+  marca.remove();
+  sel.collapse(startContainer, startOffset);
+  const i = texto.indexOf('\uE000');
+  if (i < 0) return null;
+  return { antes: texto.slice(0, i), depois: texto.slice(i + 1) };
 }
